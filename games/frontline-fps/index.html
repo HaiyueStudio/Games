@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#101b22" />
+  <title>前线交锋 / Frontline FPS · HaiyueStudio</title>
+  <style>
+    html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#101b22}
+    canvas{position:fixed;inset:0;width:100%;height:100%;display:block;outline:none;touch-action:none}
+    #status{position:fixed;top:45%;left:10%;width:80%;text-align:center;color:#e5d2b1;font:16px 'Microsoft YaHei',sans-serif;white-space:pre-wrap}
+  </style>
+</head>
+<body>
+  <canvas id="game-canvas" aria-label="前线交锋：WASD 移动，鼠标瞄准射击，R 装弹，G 手雷，P 切换 AI"></canvas>
+  <p id="status">正在加载战场与武器…</p>
+  <pre id="result" hidden data-status="waiting"></pre>
+  <script type="module" src="bundle.js"></script>
+</body>
+</html>

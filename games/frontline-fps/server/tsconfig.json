@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "types": ["node", "ws"], "noEmit": false, "declaration": false, "rootDir": "../../.." },
+  "include": ["./**/*.ts", "../network/protocol.ts", "../rules/model.ts", "../maps/maps.ts"],
+  "exclude": ["dist", "node_modules"]
+}

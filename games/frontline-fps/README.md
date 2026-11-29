@@ -1,0 +1,98 @@
+# 前线交锋 / Frontline FPS
+
+使用 Haiyue Engine 公共 API 制作的第一人称团队竞技游戏。场景由 Engine `Scene` / `Mesh3D` / PBR 渲染，HUD、菜单、雷达、武器栏和记分板由 Engine `GuiSystem` 绘制，AI 寻路使用 Engine `NavMesh`。无需在线模型服务或运行时 CDN。
+
+## 运行
+
+在 `Games` 仓库根目录运行：
+
+```powershell
+npm run build:target -- game:frontline-fps
+```
+
+通过 HTTP 服务打开 `games/frontline-fps/index.html`；也可在游戏大厅选择“前线交锋”。桌面浏览器需支持 WebGPU，鼠标锁定需要点击开始或点击游戏画面。
+
+- `?map=ice-arena`：默认选择冰域。
+- `?ai=1`：直接开始全 AI 对战。
+- `?seed=42`：指定可复现的随机种子。
+- `?verify=1`：启用浏览器验证用的确定性推进接口。
+
+## 玩法
+
+双方各 5 人；默认一名玩家加 9 名机器人。率先达到 40 击杀获胜，或 5 分钟后比较比分。阵亡 3 秒后重生，重生保护 2 秒。支持友军伤害过滤、护甲、爆头、移动散布、连续射击后坐表现和开镜。每次出生携带步枪、手枪、狙击枪及两枚 HE 手雷。
+
+| 操作 | 按键 |
+| --- | --- |
+| 移动 / 观察 | WASD / 鼠标 |
+| 射击 / 瞄准或开镜 | 鼠标左键 / 右键按住 |
+| 步枪 / 手枪 / 狙击枪 | 1 / 2 / 3，或滚轮 |
+| 装弹 / 手雷 | R / G |
+| 跳跃 / 蹲伏 / 疾跑 | Space / Ctrl 或 C / Shift |
+| AI 接管或恢复玩家 | P |
+| 全 AI 模式切换观察角色 | V |
+| 记分板 / 暂停 / 音效 | Tab 按住 / Esc / M |
+
+手柄：左摇杆移动、右摇杆瞄准、RT 射击、LT 瞄准、X 装弹、Y 换枪、LB 手雷、A 跳跃、B 蹲伏、L3 疾跑、Start 开始/暂停；R3 切换菜单指针模式。地图、音效、AI 模式和累计战绩通过引擎单槽存档保存。
+
+装弹消耗有限备弹，换枪会中断当前装弹。手雷带重力、碰撞反弹和延时爆炸；爆炸距离和掩体共同决定伤害。枪口光、弹道、命中反馈及爆炸效果使用有上限的渲染池。
+
+声音使用 7 个原创 44.1kHz PCM WAV：步枪、手枪、狙击枪分别具有独立枪声，另有击墙、自己受击、手雷爆炸和装弹声。声音通过 Engine `OwnerSafeAudioMixer` 播放，带距离衰减和左右方位，最多同时播放 32 个声音；受击声只对当前被观察的受伤角色播放。暂停、切图与销毁会停止所属声音。文件与 SHA256 在 `assets/audio/provenance.json`；可运行 `node --experimental-strip-types scripts/generate-frontline-audio.mjs` 重新生成，不使用第三方录音。
+
+手雷爆炸包含瞬时火光、暖色动态照明、抛射碎片、向外扩散的尘环、持续约 2.6 秒的上升烟团，以及随距离减弱的短暂镜头震动。特效使用引擎原生粒子和材质，最多复用 6 组爆炸池，切图与重开时清空。
+
+三把武器均使用实际 GLB 的枪口锚点发射视觉弹道，第一人称和其他角色的枪口带分层火焰。命中敌人时从命中部位喷出血滴，击杀后角色在约 0.65 秒内倒地，尸体保留到 3 秒重生结束；命中判定仍由原有准星瞄准射线计算。右键瞄准时可以按住左键持续开火。
+
+狙击枪不开镜时隐藏准星；按住右键后显示圆形镜面、黑色周边和带对称刻度的大十字准星，第一人称枪模在镜内隐藏。镜面随视口尺寸等比例布局，遮罩通过原生 `GuiImage` 绘制，刻度通过 `GuiElement` 绘制。开火时镜头明显上扬、枪身后坐并抬起，约 0.46 秒后平滑复位；这是视觉反馈，不改变服务端命中射线。
+
+游戏获得焦点时会取消 WASD、方向键和其他游戏按键的浏览器默认行为，避免 Ctrl 蹲伏移动时触发收藏、保存等操作；左右 Ctrl 都可蹲伏，也可用 C。联机输入框和菜单外的普通浏览器操作不受影响。按 F 或菜单的“全屏锁键”进入网页全屏，在支持 Keyboard Lock 的浏览器中还会捕获 Ctrl+W 等保留组合键；Esc 保留退出能力，失焦、暂停和销毁时释放键盘。Keyboard Lock 的全屏前提见 [Chrome 官方说明](https://developer.chrome.com/docs/capabilities/web-apis/keyboard-lock)。
+
+击中墙面时生成朝向对应表面的黑色弹孔、反弹火花和渐散烟尘。粒子使用 Engine `ParticleEmitter3D` / `Particle3DRenderSystem`，随对局时间推进，暂停时冻结；弹孔最多 96 个，保留 35 秒，满额后复用最早槽位。血滴、火花与烟尘同样使用固定容量池，切图和新一局会清空。联机效果来自服务端命中事件。
+
+## 地图与模型
+
+- **沙城 / Dust Route**：参考 Dust2 的 T/CT 出生点、B 洞、中门、A 大道与双区路线结构，采用原创简化几何。尺寸、坡度、装饰和实际交战距离不等同于原版 `de_dust2`。
+- **冰域 / Ice Arena**：参考 Iceworld 的对称竞技场、四大掩体和中央连接，采用原创几何与材质，不携带原版 `fy_iceworld` 的 BSP 或贴图。
+- 武器和手雷：已实际集成 Kenney **Blaster Kit 2.1** 的四个 CC0 GLB。其外观属于低多边形科幻风格，游戏内枪械名称表示玩法配置，并非对应 CS 原枪模型。原始许可见 [LICENSE-Kenney.txt](assets/models/LICENSE-Kenney.txt)，来源、原文件名、大小及 SHA256 见 [provenance.json](assets/provenance.json)。
+
+公开地图数据的检索结果、授权状态及精确还原所需的后续步骤见 [ASSETS.md](ASSETS.md)。本版本没有实现原版 BSP 加载器，也没有将简化地图标记为原版精确复刻。
+
+## AI 控制接口
+
+支持本机 5v5 人机/全 AI 对战，也支持权威服务器上的真人联机。菜单中的“多人联机”可填写服务器地址、房间码和昵称；空位由服务器 AI 填充。服务器运行、Render 部署、协议与当前限制见 [联机服务器说明](server/README.md)。当前尚未实现命中回溯与延迟补偿。
+
+内置 AI 有视线与掩体检测、反应时间、瞄准转向、横移、寻路巡逻、开火、换枪、装弹和投雷行为。所有控制器向同一套固定 60 Hz 战斗规则提交指令。规则不依赖 DOM 或 GPU，可在 Node 中运行。
+
+加载后使用 `window.frontline` 接入外部 AI：
+
+```js
+frontline.start();
+frontline.control(0, 'external'); // 也可指定 1..9；human 仅用于角色 0
+frontline.command(0, {
+  forward: 1, strafe: 0, yaw: 0, pitch: 0,
+  fire: false, reload: false, grenade: false,
+  jump: false, crouch: false, sprint: false,
+  aim: false, weapon: 'rifle', // rifle | pistol | sniper
+});
+const observation = frontline.snapshot();
+frontline.control(0, 'ai');
+frontline.observe(5);
+frontline.pause();
+frontline.map('ice-arena'); // 替换地图并重置整场
+```
+
+坐标为米，Y 向上，yaw / pitch 单位为弧度，yaw 0 朝向 -Z。forward / strafe 范围 -1..1。外部持续指令有效期 250 ms，需定时刷新；每名角色的指令互相独立。`snapshot()` 提供完整世界观测，供可信本机 AI 调试使用，未实现对外部控制器的战争迷雾隔离。GUI 雷达在玩家模式隐藏敌方位置，全 AI 模式显示双方位置。
+
+失焦、暂停、切图及销毁会清除按住输入与外部队列；销毁同时移除公开桥接接口、监听器、音频和场景资源。
+
+## 验证
+
+```powershell
+npm run typecheck -w games/frontline-fps
+npm test -w games/frontline-fps
+npm run build:target -- game:frontline-fps
+node scripts/verify-frontline-fps.mjs
+node scripts/verify-frontline-effects.mjs
+$env:GAME_HOST_CASE='frontline-fps'; node scripts/verify-game-host.mjs
+```
+
+规则测试包括地图连通性、两图可复现的 90 秒 5v5 AI 对战、弹匣与备弹、装弹中断、爆头与遮挡、重生保护、手雷、胜负和资源来源。浏览器验证实际加载四个 GLB，操作原生 GUI、键盘换枪及外部控制桥，检查双图 AI 比分、暂停与销毁，输出 `artifacts/frontline-fps/` 下的截图及带源码指纹的报告。截图用于本机诊断，不冒充已建立的跨设备性能或截图基线。

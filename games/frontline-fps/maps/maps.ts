@@ -1,0 +1,55 @@
+export type MapId = 'dust-route' | 'ice-arena';
+export type Vec3 = { x: number; y: number; z: number };
+export type Block = { x: number; y: number; z: number; w: number; h: number; d: number; kind: 'wall' | 'crate' | 'ice' | 'door'; solid: boolean };
+export type ArenaMap = {
+  id: MapId; title: string; subtitle: string; width: number; depth: number;
+  blocks: Block[]; spawns: [Vec3[], Vec3[]]; routes: Vec3[];
+  areas: { name: string; x: number; z: number; radius: number }[];
+};
+const p = (x: number, z: number): Vec3 => ({ x, y: 0, z });
+function arena(id: MapId, width: number, depth: number): ArenaMap {
+  return { id, title: id === 'dust-route' ? '沙城 / DUST ROUTE' : '冰域 / ICE ARENA',
+    subtitle: id === 'dust-route' ? 'Dust2 路线风格 · 原创简化地图' : 'Iceworld 四掩体布局 · 原创竞技场',
+    width, depth, blocks: [], spawns: [[], []], routes: [], areas: [] };
+}
+function block(m: ArenaMap, x: number, z: number, w: number, d: number, h = 5, kind: Block['kind'] = 'wall', y = h / 2): void {
+  m.blocks.push({ x, y, z, w, d, h, kind, solid: true });
+}
+function boundary(m: ArenaMap): void {
+  block(m, 0, -m.depth / 2, m.width + 2, 1.2, 7);
+  block(m, 0, m.depth / 2, m.width + 2, 1.2, 7);
+  block(m, -m.width / 2, 0, 1.2, m.depth, 7);
+  block(m, m.width / 2, 0, 1.2, m.depth, 7);
+}
+function dust(): ArenaMap {
+  const m = arena('dust-route', 72, 64); boundary(m);
+  // B tunnels west, open middle, long A east, short A and two sites north.
+  block(m, -23, 10, 6, 26, 6); block(m, -12, 19, 10, 9, 6);
+  block(m, -11, 1, 10, 15, 6); block(m, -23, -17, 6, 12, 6);
+  block(m, -13, -24, 14, 3, 5); block(m, 4, -10, 3, 16, 6);
+  block(m, 14, 17, 10, 8, 6); block(m, 22, 2, 6, 20, 6);
+  block(m, 14, -15, 10, 4, 5); block(m, 23, -27, 14, 3, 5);
+  // Mid doors leave a traversable, sight-breaking central gap.
+  block(m, -4.4, -7, 3.8, 1, 3.5, 'door'); block(m, 2.2, -5, 2.4, 1, 3.5, 'door');
+  // Tunnel roof is solid above the player, but never blocks navigation on the floor.
+  block(m, -30, 7, 6.5, 24, .5, 'wall', 4.3);
+  block(m, -30, -8, 6.5, 5, .5, 'wall', 4.3);
+  for (const [x,z,w,d,h] of [[-29,-24,3,3,2.2],[-18,-13,2.5,3,1.6],[-5,8,3,3,1.8],[8,10,3,3,2.5],[29,-20,3.5,3.5,2.4],[19,-22,3,3,1.8],[30,9,2.5,3,1.8],[1,24,3,2,1.4]] as const) block(m,x,z,w,d,h,'crate');
+  m.spawns = [Array.from({length:5},(_,i)=>p(-8+i*3,27)),Array.from({length:5},(_,i)=>p(-6+i*3,-28))];
+  m.routes = [p(-30,20),p(-30,-4),p(-29,-20),p(-17,-18),p(-5,-17),p(0,5),p(8,1),p(13,-8),p(32,-18),p(30,20),p(20,27)];
+  m.areas = [{name:'T 出生点',x:0,z:27,radius:10},{name:'B 区',x:-28,z:-22,radius:12},{name:'B 洞',x:-30,z:6,radius:10},{name:'中门',x:0,z:0,radius:12},{name:'A 大道',x:30,z:10,radius:16},{name:'A 区',x:26,z:-20,radius:12},{name:'CT 出生点',x:0,z:-27,radius:10}];
+  return m;
+}
+function ice(): ArenaMap {
+  const m = arena('ice-arena', 36, 36); boundary(m);
+  for(const x of [-7,7]) for(const z of [-6,6]) block(m,x,z,7,7,3.2,'ice');
+  block(m,0,0,2,2,1.15,'crate');
+  m.spawns = [Array.from({length:5},(_,i)=>p(-12+i*6,14)),Array.from({length:5},(_,i)=>p(-12+i*6,-14))];
+  m.routes = [p(-14,0),p(0,-7),p(14,0),p(0,7),p(-13,-12),p(13,12)];
+  m.areas = [{name:'南侧出生点',x:0,z:14,radius:8},{name:'北侧出生点',x:0,z:-14,radius:8},{name:'中央交战区',x:0,z:0,radius:24}];
+  return m;
+}
+export const MAPS: Record<MapId, ArenaMap> = { 'dust-route': dust(), 'ice-arena': ice() };
+export function areaName(map: ArenaMap, pos: Vec3): string {
+  return map.areas.find(a=>Math.hypot(pos.x-a.x,pos.z-a.z)<a.radius)?.name ?? '连接通道';
+}

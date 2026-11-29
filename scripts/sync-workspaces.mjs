@@ -46,6 +46,7 @@ else {
     if (id !== 'tooling' && id !== 'platform') for (const dep of scanGameDependencies(id)) dependencies[packageName(dep)] = '0.1.0';
     if (id === 'guobiao-mahjong') Object.assign(dependencies, { '@tensorflow/tfjs': '4.22.0', '@tensorflow/tfjs-backend-wasm': '4.22.0', '@tensorflow/tfjs-backend-webgpu': '4.22.0', fflate: '0.8.2' });
     const buildOutputs = id === 'platform' ? ['{workspaceRoot}/site/game-host.js', '{workspaceRoot}/site/game-host.js.map', '{workspaceRoot}/site/gamepad.js', '{workspaceRoot}/site/gamepad.js.map', '{workspaceRoot}/site/simulator.js', '{workspaceRoot}/site/simulator.js.map', '{workspaceRoot}/site/core'] : id === 'gravity-maze' ? ['{projectRoot}/dist'] : id === 'entanglement-path' ? ['{projectRoot}/bundle.js', '{projectRoot}/bundle.js.map', '{projectRoot}/terrain-raster.worker.js', '{projectRoot}/terrain-raster.worker.js.map'] : ['{projectRoot}/bundle.js', '{projectRoot}/bundle.js.map'];
+    if(id==='frontline-fps')buildOutputs.push('{projectRoot}/server/dist/server.mjs','{projectRoot}/server/dist/server.mjs.map');
     if (id === 'guobiao-mahjong') buildOutputs.push(
       '{projectRoot}/ai/mahjong.worker.js', '{projectRoot}/ai/mahjong.worker.js.map',
       '{projectRoot}/ai/tfjs.worker.js', '{projectRoot}/ai/tfjs.worker.js.map', '{projectRoot}/ai/tfjs', '{projectRoot}/assets/models',
@@ -64,8 +65,8 @@ else {
       } },
     });
     const include = id === 'platform' ? ['./**/*.ts', '../gamepad/**/*.ts', '../host/**/*.ts', '../session/**/*.ts', '../save/**/*.ts', '../shared/**/*.ts', '../simulator/**/*.ts'] : id === 'tooling' ? ['../../games/test/fixtures/**/*.ts'] : ['./**/*.ts'];
-    write(`${directory}/tsconfig.json`, { extends: '../../tsconfig.base.json', compilerOptions: { noEmit: true, declaration: false, types: ['@webgpu/types'] }, include, exclude: ['node_modules', 'dist', 'assets/masters'] });
-    if (id !== 'tooling' && id !== 'platform') write(`${directory}/tsconfig.build.json`, { extends: './tsconfig.json', compilerOptions: { noEmit: false, declaration: false, rootDir: '../..' }, include: ['./**/*.ts', '../../node_modules/@haiyue/engine/src/**/*', '../../node_modules/@haiyue/extensions/src/**/*'], exclude: ['node_modules', 'dist'] });
+    write(`${directory}/tsconfig.json`, { extends: '../../tsconfig.base.json', compilerOptions: { noEmit: true, declaration: false, types: ['@webgpu/types'] }, include, exclude: ['node_modules', 'dist', ...(id==='frontline-fps'?['server']:[]), 'assets/masters'] });
+    if (id !== 'tooling' && id !== 'platform') write(`${directory}/tsconfig.build.json`, { extends: './tsconfig.json', compilerOptions: { noEmit: false, declaration: false, rootDir: '../..' }, include: ['./**/*.ts', '../../node_modules/@haiyue/engine/src/**/*', '../../node_modules/@haiyue/extensions/src/**/*'], exclude: ['node_modules', 'dist', ...(id==='frontline-fps'?['server']:[])] });
   }
   console.log(`Synchronized ${games.length} game workspaces, platform and tooling; ${tests.length} uniquely owned test files.`);
 }

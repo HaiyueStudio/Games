@@ -5,5 +5,5 @@
     "node_modules/@haiyue/engine/src/**/*",
     "node_modules/@haiyue/extensions/src/**/*"
   ],
-  "exclude": ["games/test", "**/*.test.ts"]
+  "exclude": ["games/test", "**/*.test.ts", "games/frontline-fps/server"]
 }

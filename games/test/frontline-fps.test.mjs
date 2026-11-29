@@ -1,0 +1,212 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+const hook=registerHooks({resolve(specifier,context,next){return next(/\/(frontline-fps|session)\//.test(context.parentURL??'')&&specifier.startsWith('.')&&!/\.[a-z]+$/i.test(specifier)?`${specifier}.ts`:specifier,context);}});
+const {createMatch,tick,STEP,WEAPONS,eye,visible,obstructed,rayBox}=await import('../frontline-fps/rules/model.ts');
+const {MAPS}=await import('../frontline-fps/maps/maps.ts');
+const {isPreferences}=await import('../frontline-fps/rules/preferences.ts');
+const {instantiateModel}=await import('../frontline-fps/rendering/modelInstances.ts');
+const {crosshairRects,collapsePose,MUZZLES,sniperRecoil,scopeGeometry,explosionShake}=await import('../frontline-fps/rendering/combatVisuals.ts');
+const {capturesGameKey,GAME_KEY_CODES}=await import('../frontline-fps/input/keyboard.ts');
+const {CombatAudio}=await import('../frontline-fps/audio/CombatAudio.ts');
+const {ExplosionEffects}=await import('../frontline-fps/rendering/ExplosionEffects.ts');
+const {COMBAT_CUES,CUE_SECONDS,audibleEvent,synthesizeCue}=await import('../frontline-fps/audio/cues.ts');hook.deregister();
+const {Entity,CartesianTransform3D,Mesh3D,createBox3D,PbrMaterial}=await import('@haiyue/engine');
+function controlled(map='ice-arena',teamSize=1){const m=createMatch(map,42,teamSize);m.phase='playing';for(const p of m.fighters){p.controller='external';p.protection=0;}return m;}
+function step(m,n,commands=new Map()){for(let i=0;i<n;i++)tick(m,commands);}
+function duel(m){const a=m.fighters[0],b=m.fighters.at(-1);a.pos={x:0,y:0,z:10};a.yaw=0;b.pos={x:0,y:0,z:4};b.yaw=Math.PI;return [a,b];}
+
+test('maps expose clear provenance labels, safe spawns and engine NavMesh routes',()=>{
+  for(const map of Object.values(MAPS)){
+    const m=createMatch(map.id);assert.equal(m.fighters.length,10);
+    for(const spawn of map.spawns.flat())assert.equal(obstructed(map,spawn),false,`${map.id} spawn`);
+    for(const route of map.routes)assert.equal(obstructed(map,route),false,`${map.id} route ${JSON.stringify(route)}`);
+    for(const start of map.spawns.flat())for(const route of map.routes){const path=m.nav.findPath([start.x,0,start.z],[route.x,0,route.z],{radius:.32});assert.equal(path.status,'complete',`${map.id}: connected routes`);}
+  }
+});
+test('automatic rifle cadence, empty magazines and finite reserve reload',()=>{
+  const m=controlled(),p=m.fighters[0];p.yaw=Math.PI/2;
+  step(m,60,new Map([[0,{fire:true}]]));assert.equal(p.ammo.rifle.clip,21);
+  step(m,180,new Map([[0,{fire:true}]]));assert.equal(p.ammo.rifle.clip,0);
+  tick(m,new Map([[0,{reload:true}]]));assert.ok(p.reload>2);
+  const reserve=p.ammo.rifle.reserve;step(m,Math.ceil(WEAPONS.rifle.reload/STEP)+1);assert.equal(p.ammo.rifle.clip,30);assert.equal(p.ammo.rifle.reserve,reserve-30);
+});
+test('weapon switches interrupt reload, preserve ammunition, and have draw delay',()=>{
+  const m=controlled(),p=m.fighters[0];p.ammo.rifle.clip=3;tick(m,new Map([[0,{reload:true}]]));
+  tick(m,new Map([[0,{weapon:'pistol',fire:true}]]));assert.equal(p.reload,0);assert.equal(p.ammo.rifle.clip,3);assert.equal(p.ammo.pistol.clip,12);assert.ok(p.switching>0);
+  step(m,23,new Map([[0,{fire:true}]]));assert.equal(p.ammo.pistol.clip,11);
+  tick(m,new Map([[0,{weapon:'sniper'}]]));assert.equal(p.weapon,'sniper');assert.equal(p.ammo.sniper.clip,5);
+});
+test('hitscan is occluded, records headshots and cannot damage teammates or protected spawns',()=>{
+  const m=controlled(),[a,b]=duel(m);a.weapon='sniper';a.pitch=0;
+  tick(m,new Map([[0,{fire:true,aim:true}]]));assert.equal(b.alive,false);assert.equal(a.kills,1);assert.equal(m.scores[0],1);assert.ok(m.events.some(e=>e.kind==='kill'&&e.headshot));
+  const n=controlled();const [c,d]=duel(n);c.pos={x:-7,y:0,z:13};d.pos={x:-7,y:0,z:0};assert.equal(visible(n.map,eye(c),eye(d)),false);tick(n,new Map([[0,{fire:true}]]));assert.equal(d.hp,100);
+  const q=controlled();const [e,f]=duel(q);f.protection=1;tick(q,new Map([[0,{fire:true}]]));assert.equal(f.hp,100);f.protection=0;f.team=e.team;e.cooldown=0;tick(q,new Map([[0,{fire:true}]]));assert.equal(f.hp,100);
+});
+test('wall impacts identify the actual contact face and body hits carry a blood origin above the feet',()=>{
+  const m=controlled(),p=m.fighters[0];p.pos={x:-7,y:0,z:13};tick(m,new Map([[0,{fire:true,yaw:0,pitch:0}]]));
+  const impact=m.events.find(e=>e.kind==='impact');assert.ok(impact);assert.deepEqual(impact.normal,{x:0,y:0,z:1});assert.ok(Math.abs(impact.pos.z-9.5)<.001);assert.ok(impact.pos.y>1.5);
+  assert.equal(m.traces[0].actor,p.id);assert.equal(m.traces[0].weapon,'rifle');assert.ok(m.traces[0].id>0);assert.equal(m.events.some(e=>e.kind==='hit'),false);
+  const n=controlled(),[a,b]=duel(n);tick(n,new Map([[0,{fire:true,yaw:0,pitch:-.065}]]));
+  const hit=n.events.find(e=>e.kind==='hit');assert.equal(hit.victim,b.id);assert.ok(hit.pos.y>1&&hit.pos.y<1.5);assert.ok(hit.direction.z<-.9);assert.equal(n.events.some(e=>e.kind==='impact'),false);assert.ok(a.hit>0);
+});
+
+test('crosshair has equal gaps, arm lengths and mirrored edges at even, odd and portrait sizes',()=>{
+  for(const [w,h] of [[1280,800],[1279,799],[800,1280]]){const [top,bottom,left,right]=crosshairRects(w,h);assert.equal(top.y+top.height+bottom.y,h);assert.equal(left.x+left.width+right.x,w);assert.equal(top.x+top.width/2,w/2);assert.equal(left.y+left.height/2,h/2);assert.equal(top.height,bottom.height);assert.equal(left.width,right.width);}
+});
+
+test('sniper shot produces a strong shoulder kick and fully settles before the next round',()=>{
+  const m=controlled(),p=m.fighters[0];p.weapon='sniper';p.yaw=Math.PI/2;
+  assert.equal(sniperRecoil(WEAPONS.sniper.interval-p.cooldown).pitch,0);
+  tick(m,new Map([[0,{fire:true}]]));const initial=sniperRecoil(WEAPONS.sniper.interval-p.cooldown);
+  assert.ok(initial.pitch>.06&&initial.back>.14&&initial.barrel>.17);
+  step(m,3);const peak=sniperRecoil(WEAPONS.sniper.interval-p.cooldown);assert.ok(peak.pitch>.075);
+  step(m,9);const returning=sniperRecoil(WEAPONS.sniper.interval-p.cooldown);assert.ok(returning.pitch>0&&returning.pitch<peak.pitch);
+  step(m,18);assert.ok(p.cooldown>0);assert.deepEqual(sniperRecoil(WEAPONS.sniper.interval-p.cooldown),{pitch:0,back:0,barrel:0,roll:0});
+  assert.equal(p.ammo.sniper.clip,4);assert.equal(sniperRecoil(-1).pitch,0);
+});
+
+test('scope aperture stays circular and graduated crosshair stays centred and mirrored across aspect ratios',()=>{
+  for(const [w,h] of [[1280,800],[1279,799],[800,1280],[2560,1080]]){
+    const {lens,surround,reticle}=scopeGeometry(w,h),cx=w/2,cy=h/2;
+    assert.equal(lens.width,lens.height);assert.ok(Math.abs(lens.x+lens.width/2-cx)<1e-8);assert.ok(Math.abs(lens.y+lens.height/2-cy)<1e-8);
+    const contains=(r,x,y)=>x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;
+    for(const [x,y] of [[0,0],[w-1,0],[0,h-1],[w-1,h-1]])assert.ok(surround.some(r=>contains(r,x,y)));
+    assert.ok(surround.every(r=>!contains(r,cx,cy)));
+    for(const r of reticle){const mirrored=reticle.find(q=>Math.abs(q.x-(w-r.x-r.width))<1e-8&&Math.abs(q.y-(h-r.y-r.height))<1e-8&&Math.abs(q.width-r.width)<1e-8&&Math.abs(q.height-r.height)<1e-8);assert.ok(mirrored,'every mark has a symmetric counterpart');}
+    assert.ok(reticle[0].width>lens.width*.9&&reticle[1].height>lens.height*.9);
+  }
+});
+
+test('game key capture protects crouch chords while preserving text editing, inactive pages and Escape',()=>{
+  for(const code of ['KeyW','KeyA','KeyS','KeyD','KeyR','ArrowUp','ArrowLeft','ControlRight'])assert.equal(capturesGameKey(code,true,true,false),true);
+  assert.equal(capturesGameKey('KeyA',true,true,true),false);assert.equal(capturesGameKey('KeyS',false,true,false),false);assert.equal(capturesGameKey('KeyD',true,false,false),false);assert.equal(GAME_KEY_CODES.includes('Escape'),false);
+});
+
+test('original WAV cues are reproducible, non-silent PCM with tapered edges and recorded asset integrity',()=>{
+  const base=new URL('../frontline-fps/assets/audio/',import.meta.url),provenance=JSON.parse(readFileSync(new URL('provenance.json',base))),hashes=new Set();
+  const manifest=JSON.parse(readFileSync(new URL('../manifest.json',import.meta.url))).entries.find(e=>e.id==='frontline-fps');
+  assert.equal(provenance.license,'MIT');assert.equal(provenance.files.length,COMBAT_CUES.length);
+  for(const file of provenance.files){
+    const bytes=readFileSync(new URL(file.path,base));assert.equal(bytes.length,file.bytes);assert.equal(createHash('sha256').update(bytes).digest('hex'),file.sha256);hashes.add(file.sha256);
+    assert.ok(manifest.assets.includes(`frontline-fps/assets/audio/${file.path}`));assert.equal(bytes.toString('ascii',0,4),'RIFF');assert.equal(bytes.toString('ascii',8,12),'WAVE');assert.equal(bytes.readUInt16LE(20),1);assert.equal(bytes.readUInt16LE(22),1);assert.equal(bytes.readUInt32LE(24),44100);assert.equal(bytes.readUInt16LE(34),16);assert.equal(bytes.length,44+Math.ceil(file.duration*44100)*2);
+    let energy=0,peak=0;for(let i=44;i<bytes.length;i+=2){const s=bytes.readInt16LE(i)/32768;energy+=s*s;peak=Math.max(peak,Math.abs(s));}assert.ok(Math.sqrt(energy/((bytes.length-44)/2))>.02);assert.ok(peak>.8&&peak<.89);assert.equal(bytes.readInt16LE(44),0);assert.ok(Math.abs(bytes.readInt16LE(bytes.length-2))<100);
+  }
+  assert.equal(hashes.size,COMBAT_CUES.length);assert.ok(CUE_SECONDS.explosion>2&&CUE_SECONDS.sniper>CUE_SECONDS.rifle*2);
+  for(const cue of COMBAT_CUES)assert.deepEqual(synthesizeCue(cue,8000),synthesizeCue(cue,8000));
+  for(const [file,sha] of Object.entries(provenance.sourceFingerprints))assert.equal(createHash('sha256').update(readFileSync(new URL(`../../${file}`,import.meta.url))).digest('hex'),sha);
+});
+
+test('combat sounds distinguish all weapons, pan by camera direction, attenuate with distance and identify the actual damage victim',()=>{
+  const listener={id:0,pos:{x:0,y:1.5,z:0},yaw:0},event={kind:'shot',actor:5,pos:{x:5,y:1.5,z:0},weapon:'rifle'};
+  for(const weapon of ['rifle','pistol','sniper'])assert.equal(audibleEvent({...event,weapon},listener).cue,weapon);
+  const near=audibleEvent(event,listener),far=audibleEvent({...event,pos:{x:50,y:1.5,z:0}},listener);assert.ok(near.volume>far.volume);assert.ok(near.pan>0);assert.ok(audibleEvent({...event,pos:{x:-5,y:1.5,z:0}},listener).pan<0);
+  assert.ok(Math.abs(audibleEvent(event,{...listener,yaw:Math.PI/2}).pan)<.00001);assert.equal(audibleEvent({...event,actor:0},listener).pan,0);
+  assert.equal(audibleEvent({...event,kind:'hit',victim:1,pos:{...listener.pos}},listener),null);assert.equal(audibleEvent({...event,kind:'hit',victim:0},listener).cue,'hurt');
+  assert.equal(audibleEvent({...event,kind:'impact'},listener).cue,'impact');assert.equal(audibleEvent({...event,kind:'explosion'},listener).cue,'explosion');assert.equal(audibleEvent({...event,pos:{x:200,y:0,z:0}},listener),null);
+});
+
+test('nearby explosions shake the view briefly, distant blasts do not, and overlapping impulses remain bounded',()=>{
+  const listener={x:0,y:1.57,z:0},blast={pos:{x:0,y:.1,z:-3},age:0};
+  const near=explosionShake([blast],listener,.2);assert.ok(near.strength>.7);assert.ok(Math.abs(near.pitch)>.005);assert.equal(explosionShake([{...blast,pos:{x:50,y:0,z:0}}],listener,.2).strength,0);assert.equal(explosionShake([{...blast,age:.5}],listener,.2).strength,0);assert.equal(explosionShake(Array(20).fill(blast),listener,.2).strength,1);
+});
+
+test('explosion pool creates valid Engine particles, reuses six slots, fades fire before smoke and fully resets',()=>{
+  const entities=[],effects=new ExplosionEffects({add(entity){entities.push(entity);}});
+  try{
+    for(let i=0;i<12;i++)effects.emit({x:i,y:.1,z:0},0);
+    effects.update(0);let state=effects.snapshot();assert.equal(state.lights,6);assert.equal(state.rings.length,6);assert.ok(state.fireParticles>0&&state.debrisParticles>0);assert.equal(state.smokeParticles,0,'smoke must not obscure the initial flash');assert.ok(state.fireParticles<=state.capacity.fire&&state.smokeParticles<=state.capacity.smoke&&state.debrisParticles<=state.capacity.debris);
+    for(let i=1;i<=60;i++)effects.update(i/60);state=effects.snapshot();assert.equal(state.lights,0);assert.equal(state.rings.length,0);assert.equal(state.fireParticles,0);assert.ok(state.smokeParticles>0);
+    for(let i=61;i<=180;i++)effects.update(i/60);state=effects.snapshot();assert.equal(state.smokeParticles+state.debrisParticles,0);
+    effects.emit({x:0,y:0,z:0},4);effects.reset();state=effects.snapshot();assert.equal(state.fireParticles+state.smokeParticles+state.debrisParticles+state.lights+state.rings.length,0);
+  }finally{effects.dispose();for(const entity of entities)entity.destroy();}
+});
+
+test('audio teardown safely settles pending resume and suspend without reopening a closed context',async()=>{
+  const previous=globalThis.AudioContext;let instance,count=0;
+  class FakeAudioContext {
+    state='suspended';sampleRate=6000;destination={};pending=[];
+    constructor(){instance=this;count++;}
+    createGain(){return {gain:{value:1},connect(){},disconnect(){}};}
+    createBuffer(_channels,length){return {getChannelData:()=>new Float32Array(length)};}
+    resume(){return new Promise((_resolve,reject)=>this.pending.push(reject));}
+    suspend(){return new Promise((_resolve,reject)=>this.pending.push(reject));}
+    close(){this.state='closed';for(const reject of this.pending)reject(new DOMException('AudioContext is closed.','InvalidStateError'));return Promise.resolve();}
+  }
+  globalThis.AudioContext=FakeAudioContext;
+  try{const audio=new CombatAudio(),resuming=audio.unlock();audio.pause();audio.dispose();audio.dispose();await assert.doesNotReject(resuming);await audio.unlock();await Promise.resolve();assert.equal(instance.state,'closed');assert.equal(count,1);}finally{if(previous===undefined)delete globalThis.AudioContext;else globalThis.AudioContext=previous;}
+});
+
+test('death pose eases from standing to a grounded horizontal body and resets on respawn',()=>{
+  const start=collapsePose({id:5,alive:false,respawn:3}),middle=collapsePose({id:5,alive:false,respawn:2.7}),end=collapsePose({id:5,alive:false,respawn:2});
+  assert.equal(start.pitch,0);assert.ok(middle.pitch>0&&middle.pitch<Math.PI/2);assert.equal(end.pitch,Math.PI/2);assert.ok(end.hip<.3);assert.equal(collapsePose({id:5,alive:true,respawn:0}).hip,.82);
+  assert.equal(collapsePose({id:5,alive:false,crouch:true,respawn:3}).hip,.42);
+});
+
+test('locomotion normalizes diagonals, collides with walls, jumps and falls to support',()=>{
+  const a=controlled(),b=controlled();a.fighters[0].pos={x:-14,y:0,z:12};b.fighters[0].pos={x:-14,y:0,z:12};
+  step(a,30,new Map([[0,{forward:1}]]));step(b,30,new Map([[0,{forward:1,strafe:1}]]));
+  assert.ok(Math.abs(Math.hypot(b.fighters[0].pos.x+14,b.fighters[0].pos.z-12)-2.65)<.02);
+  const c=controlled(),p=c.fighters[0];p.pos={x:-7,y:0,z:13};step(c,300,new Map([[0,{forward:1}]]));assert.ok(p.pos.z>=9.5+.32);
+  tick(c,new Map([[0,{jump:true}]]));assert.ok(p.pos.y>0);step(c,120);assert.equal(p.pos.y,0);assert.equal(obstructed(c.map,p.pos),false);
+});
+test('grenades consume inventory once, bounce, explode with cover and team filtering',()=>{
+  const m=controlled(),[a,b]=duel(m);a.yaw=Math.PI/2;a.grenadeCooldown=0;tick(m,new Map([[0,{grenade:true}]]));assert.equal(a.grenades,1);assert.equal(m.grenades.length,1);
+  const g=m.grenades[0];g.pos={x:0,y:.11,z:5};g.vel={x:0,y:-1,z:0};g.fuse=.03;tick(m);assert.ok(g.pos.y>=.1);step(m,3);assert.equal(m.grenades.length,0);assert.ok(b.hp<100);assert.equal(a.hp,100);assert.equal(m.blasts.length,1);
+  const n=controlled();const [c,d]=duel(n);d.pos={x:-7,y:0,z:0};n.grenades.push({id:1,owner:c.id,pos:{x:-7,y:1,z:12},vel:{x:0,y:0,z:0},fuse:.001});tick(n);assert.equal(d.hp,100);
+});
+test('death respawns with replenished supplies and bounded spawn protection',()=>{
+  const m=controlled(),[a,b]=duel(m);a.weapon='sniper';tick(m,new Map([[0,{fire:true}]]));assert.equal(b.alive,false);
+  step(m,182);assert.equal(b.alive,true);assert.equal(b.hp,100);assert.equal(b.deaths,1);assert.equal(b.grenades,2);assert.ok(b.protection>1.9);
+});
+test('time and score terminate matches; pause freezes authoritative state',()=>{
+  const m=controlled();m.phase='paused';const before=JSON.stringify({...m,nav:null});step(m,120,new Map([[0,{fire:true,forward:1}]]));assert.equal(JSON.stringify({...m,nav:null}),before);
+  m.phase='playing';m.remaining=STEP;tick(m);assert.equal(m.phase,'finished');assert.equal(m.winner,'draw');
+  const n=controlled();duel(n);n.goal=1;n.fighters[0].weapon='sniper';tick(n,new Map([[0,{fire:true}]]));assert.equal(n.phase,'finished');assert.equal(n.winner,0);
+});
+test('seeded 5v5 AI battles are deterministic, navigate and produce kills on both maps',()=>{
+  for(const id of Object.keys(MAPS)){
+    const a=createMatch(id,1234),b=createMatch(id,1234);a.phase=b.phase='playing';a.goal=b.goal=200;
+    a.fighters[0].controller=b.fighters[0].controller='ai';
+    for(let i=0;i<5400;i++){tick(a);tick(b);}
+    assert.deepEqual(a.fighters,b.fighters);assert.deepEqual(a.scores,b.scores);assert.ok(a.scores[0]+a.scores[1]>2,`${id}: AI combat makes progress`);
+    assert.ok(a.fighters.every(p=>Number.isFinite(p.pos.x)&&!obstructed(a.map,p.pos)),`${id}: AI stays on traversable space`);
+    assert.ok(a.traces.length<48);assert.ok(a.grenades.length<=20);assert.ok(a.feed.length<=5);
+  }
+});
+test('slab intersections handle parallel rays and finite limits',()=>{
+  const box={x:0,y:1,z:0,w:2,h:2,d:2,solid:true,kind:'wall'};
+  assert.equal(rayBox({x:0,y:1,z:5},{x:0,y:0,z:-1},box,10),4);
+  assert.equal(rayBox({x:3,y:1,z:5},{x:0,y:0,z:-1},box),null);
+  assert.equal(rayBox({x:0,y:1,z:5},{x:0,y:0,z:-1},box,3),null);
+});
+test('saved settings accept valid totals and reject corrupt maps, flags and statistics',()=>{
+  const good={map:'dust-route',muted:false,ai:true,matches:2,wins:1,kills:18};assert.equal(isPreferences(good),true);
+  for(const bad of [null,{}, {...good,map:'de_dust2'},{...good,wins:3},{...good,kills:NaN},{...good,muted:0},{...good,matches:-1}])assert.equal(isPreferences(bad),false);
+});
+test('weapon instances preserve nested meshes and isolate component transforms and teardown',()=>{
+  const template=new Entity('gltf root').addComponent(new CartesianTransform3D()),mesh=new Mesh3D(createBox3D(),new PbrMaterial());
+  template.addChild(new Entity('weapon mesh').addComponent(new CartesianTransform3D({position:[.1,.2,.3]})).addComponent(mesh));
+  const a=instantiateModel(template),b=instantiateModel(template);
+  assert.equal(a.children.length,1);assert.equal(b.children.length,1);
+  assert.notEqual(a.getComponent(CartesianTransform3D),template.getComponent(CartesianTransform3D));
+  assert.notEqual(a.children[0].getComponent(CartesianTransform3D),b.children[0].getComponent(CartesianTransform3D));
+  assert.notEqual(a.children[0].getComponent(Mesh3D),mesh);
+  assert.equal(a.children[0].getComponent(Mesh3D).geometry,mesh.geometry);
+  a.getComponent(CartesianTransform3D).setPosition(20,0,0);assert.equal(template.getComponent(CartesianTransform3D).position[0],0);assert.equal(b.getComponent(CartesianTransform3D).position[0],0);
+  a.destroy();assert.equal(template.children[0].destroyed,false);assert.equal(b.children[0].destroyed,false);b.destroy();template.destroy();
+});
+test('vendored models retain the CC0 license, source and SHA256 integrity',()=>{
+  const base=new URL('../frontline-fps/assets/',import.meta.url),provenance=JSON.parse(readFileSync(new URL('provenance.json',base)));
+  assert.equal(provenance.license,'CC0-1.0');assert.match(readFileSync(new URL('models/LICENSE-Kenney.txt',base),'utf8'),/Creative Commons Zero/);
+  for(const asset of provenance.files){
+    const bytes=readFileSync(new URL(asset.path,base));assert.equal(bytes.length,asset.bytes);assert.equal(createHash('sha256').update(bytes).digest('hex'),asset.sha256);if(!asset.path.endsWith('.glb'))continue;assert.equal(bytes.readUInt32LE(0),0x46546c67);
+    const muzzle=MUZZLES[asset.path.split('/').at(-1).replace('.glb','')];if(!muzzle)continue;
+    const jsonLength=bytes.readUInt32LE(12),gltf=JSON.parse(bytes.toString('utf8',20,20+jsonLength)),accessor=gltf.accessors[gltf.meshes[0].primitives[0].attributes.POSITION],view=gltf.bufferViews[accessor.bufferView],vertices=[];
+    assert.equal(accessor.componentType,5126);assert.ok(Math.abs(muzzle[2]-accessor.min[2])<.001,`${asset.path}: barrel front`);
+    for(let i=0;i<accessor.count;i++){const offset=28+jsonLength+(view.byteOffset??0)+(accessor.byteOffset??0)+i*(view.byteStride??12),z=bytes.readFloatLE(offset+8);if(z<accessor.min[2]+.01)vertices.push([bytes.readFloatLE(offset),bytes.readFloatLE(offset+4)]);}
+    assert.ok(vertices.length>0);for(const axis of [0,1]){const values=vertices.map(p=>p[axis]),centre=(Math.min(...values)+Math.max(...values))/2;assert.ok(Math.abs(muzzle[axis]-centre)<.003,`${asset.path}: muzzle centred on barrel geometry`);}
+  }
+});

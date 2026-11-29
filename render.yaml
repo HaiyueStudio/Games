@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: haiyue-frontline-fps
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --include=dev --ignore-scripts && npm run build:target -- game:frontline-fps && npm run server:package && npm --prefix games/frontline-fps/server ci --omit=dev --ignore-scripts --workspaces=false
+    startCommand: node games/frontline-fps/server/dist/server.mjs
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 24.19.0
+      - key: MAX_ROOMS
+        value: 1
+      - key: MAX_CONNECTIONS
+        value: 20

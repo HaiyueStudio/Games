@@ -15,7 +15,7 @@ if (task === 'build') {
   if (id === 'tooling') throw Error('Tooling has no build output.');
   if (id === 'guobiao-mahjong') run(['scripts/prepare-mahjong-tfjs.mjs']);
   for (const stage of workspaceBuildStages(id)) {
-    await runRollupOnce({ cwd: root, config: id === 'platform' ? 'rollup.gamepad.config.js' : 'rollup.config.js',
+    await runRollupOnce({ cwd: root, config: stage.config ?? (id === 'platform' ? 'rollup.gamepad.config.js' : 'rollup.config.js'),
       expectedOutputs: stage.outputs,
       label: id, timeoutMs: environmentDuration(process.env, 'GAME_BUILD_TIMEOUT_MS', id === 'platform' || id === 'gravity-maze' ? 120_000 : 60_000),
       exitGraceMs: environmentDuration(process.env, 'GAME_EXIT_GRACE_MS', 1_500, true),
@@ -33,6 +33,7 @@ if (task === 'build') {
   }
 } else if (task === 'typecheck') {
   run(['node_modules/typescript/bin/tsc', '-p', `${packageDirectory(id)}/tsconfig.json`, '--noEmit']);
+  if (id === 'frontline-fps') run(['node_modules/typescript/bin/tsc', '-p', 'games/frontline-fps/server/tsconfig.json', '--noEmit']);
   if (id === 'guobiao-mahjong') run(['node_modules/typescript/bin/tsc', '-p', 'games/guobiao-mahjong/ai/tsconfig.worker.json', '--noEmit']);
   if (id === 'guobiao-mahjong') run(['node_modules/typescript/bin/tsc', '-p', 'games/guobiao-mahjong/ai/browser/tsconfig.worker.json', '--noEmit']);
   if (id === 'guobiao-mahjong') run(['node_modules/typescript/bin/tsc', '-p', 'games/guobiao-mahjong/ai/coaching/tsconfig.worker.json', '--noEmit']);

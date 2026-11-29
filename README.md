@@ -14,6 +14,7 @@ without a local build. A modern desktop browser with WebGPU enabled is recommend
 
 | Game | Type | Online preview |
 | --- | --- | --- |
+| 前线交锋 / Frontline FPS | 第一人称 5v5 真人与 AI 联机 · 换枪 / 装弹 / 手雷 / Engine GUI / 权威服务器 | [Local build](games/frontline-fps/README.md) |
 | 国标雀局 / Mahjong AI Arena | 144 张国标麻将 · 8 番起胡 / 四圈 / 原生 GUI / AI 与大模型接口 | [Local build](games/guobiao-mahjong/README.md) |
 | 墨白双生 · Ink Twin | 2D puzzle · 灰色宣纸 / 水墨双线 / 数字 bitmapfont | [Local build](games/ink-twin/README.md) |
 | 鲸屿制造 / Whale Maker | 2D 平台跳跃 · 鲸鱼娘 / 粉团 · 关卡编辑器 / Engine GUI | [Local build](games/whale-maker/README.md) |

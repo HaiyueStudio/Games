@@ -3,6 +3,7 @@
   "phase": "full",
   "games": [
     "dafeiyu",
+    "frontline-fps",
     "guobiao-mahjong",
     "ink-twin",
     "whale-maker",
@@ -48,6 +49,10 @@
       "games/test/2048-rules.test.mjs",
       "games/test/2048-save.test.mjs",
       "games/test/2048-tile-textures.test.mjs"
+    ],
+    "frontline-fps": [
+      "games/test/frontline-fps-server.test.mjs",
+      "games/test/frontline-fps.test.mjs"
     ],
     "guobiao-mahjong": [
       "games/test/guobiao-mahjong-advanced.test.mjs",

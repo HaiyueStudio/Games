@@ -90,6 +90,7 @@ test('real repository has one owner per suite, complete packages and explicit ca
     const pkg = json(`games/${id}/package.json`);
     const outputs = id === 'gravity-maze' ? ['{projectRoot}/dist'] : ['{projectRoot}/bundle.js', '{projectRoot}/bundle.js.map'];
     if (id === 'entanglement-path') outputs.push('{projectRoot}/terrain-raster.worker.js', '{projectRoot}/terrain-raster.worker.js.map');
+    if (id === 'frontline-fps') outputs.push('{projectRoot}/server/dist/server.mjs', '{projectRoot}/server/dist/server.mjs.map');
     if (id === 'guobiao-mahjong') outputs.push(
       '{projectRoot}/ai/mahjong.worker.js', '{projectRoot}/ai/mahjong.worker.js.map',
       '{projectRoot}/ai/tfjs.worker.js', '{projectRoot}/ai/tfjs.worker.js.map', '{projectRoot}/ai/tfjs', '{projectRoot}/assets/models',

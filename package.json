@@ -22,6 +22,11 @@
     "test": "node scripts/test-games.mjs",
     "test:all": "node scripts/test-games.mjs all",
     "verify:dafeiyu": "node games/dafeiyu/verify-smoke.mjs",
+    "server:build": "node scripts/build-frontline-server.mjs",
+    "server:start": "node games/frontline-fps/server/dist/server.mjs",
+    "server:package": "node scripts/package-frontline-server.mjs",
+    "server:test": "node --experimental-strip-types --test games/test/frontline-fps-server.test.mjs",
+    "server:verify": "node scripts/verify-frontline-network.mjs",
     "workspaces:sync": "node scripts/sync-workspaces.mjs",
     "workspaces:check": "node scripts/sync-workspaces.mjs --check",
     "workspaces:verify-cache": "node scripts/verify-workspaces-cache.mjs",
@@ -42,6 +47,8 @@
     "@rollup/plugin-node-resolve": "^15.0.0",
     "@rollup/plugin-typescript": "^11.0.0",
     "@rollup/pluginutils": "^5.4.0",
+    "@types/node": "25.9.5",
+    "@types/ws": "8.18.2",
     "@webgpu/types": "^0.1.40",
     "eslint": "10.15.0",
     "globals": "^17.11.0",
@@ -50,7 +57,8 @@
     "rollup": "^4.0.0",
     "tslib": "^2.6.0",
     "typescript": "^5.2.0",
-    "typescript-eslint": "8.74.0"
+    "typescript-eslint": "8.74.0",
+    "ws": "8.23.1"
   },
   "optionalDependencies": {
     "@rollup/rollup-win32-x64-msvc": "4.60.4"

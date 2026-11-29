@@ -57,6 +57,51 @@
       "ci": "smoke"
     },
     {
+      "id": "frontline-fps",
+      "title": "前线交锋 / Frontline FPS",
+      "entry": "frontline-fps/main.ts",
+      "capabilities": [
+        "3d",
+        "gui",
+        "input",
+        "audio",
+        "navigation",
+        "gltf",
+        "ai",
+        "fps",
+        "multiplayer",
+        "authoritative-server",
+        "particles",
+        "animation",
+        "gamepad",
+        "save"
+      ],
+      "assets": [
+        "frontline-fps/assets/models/rifle.glb",
+        "frontline-fps/assets/models/pistol.glb",
+        "frontline-fps/assets/models/sniper.glb",
+        "frontline-fps/assets/models/grenade.glb",
+        "frontline-fps/assets/models/Textures/colormap.png",
+        "frontline-fps/assets/models/LICENSE-Kenney.txt",
+          "frontline-fps/assets/provenance.json",
+          "frontline-fps/assets/audio/rifle.wav",
+          "frontline-fps/assets/audio/pistol.wav",
+          "frontline-fps/assets/audio/sniper.wav",
+          "frontline-fps/assets/audio/impact.wav",
+          "frontline-fps/assets/audio/hurt.wav",
+          "frontline-fps/assets/audio/explosion.wav",
+          "frontline-fps/assets/audio/reload.wav",
+          "frontline-fps/assets/audio/provenance.json"
+      ],
+      "screenshot": {
+        "required": false,
+        "baseline": null
+      },
+      "performance": null,
+      "ci": "full",
+      "thumbnail": "screenshots/frontline-fps.png"
+    },
+    {
       "id": "guobiao-mahjong",
       "thumbnail": "screenshots/guobiao-mahjong.png",
       "title": "国标雀局 / Mahjong AI Arena",
