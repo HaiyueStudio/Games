@@ -1,31 +1,70 @@
 {
-  "schemaVersion": 1,
-  "author": "Kenney",
-  "pack": "Blaster Kit",
-  "version": "2.1",
-  "source": "https://kenney.nl/assets/blaster-kit",
+  "schemaVersion": 2,
   "license": "CC0-1.0",
   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
   "retrieved": "2026-11-29",
-  "modifications": "Files renamed only. Runtime uses scale, rotation and instancing; GLB bytes are unmodified.",
+  "credits": "models/LICENSE-Models.txt; models/LICENSE-Kenney.txt",
   "files": [
     {
       "path": "models/rifle.glb",
-      "original": "blaster-a.glb",
-      "bytes": 44992,
-      "sha256": "d6d6fe0ec5baf21d7717449220799d45b95d2d663ace7b22612b255dc1a8b308"
+      "author": "Tabasco",
+      "source": "https://opengameart.org/node/3609",
+      "license": "CC0-1.0",
+      "original": "ak47.blend",
+      "sourceSha256": "06800fadab59b5539df5b0d3393e104933a5ce13ce5ba21af9d6e689f1f90225",
+      "modifications": "Rigid mesh; transforms baked into metres and -Z forward; legacy materials converted to PBR steel and walnut.",
+      "muzzle": [
+        0,
+        0.07,
+        -0.61
+      ],
+      "bytes": 82048,
+      "sha256": "3d7affce2b2058f1c0f182b0250eed0d85d74572fcb0c1b941cce544a8fd97e1"
     },
     {
       "path": "models/pistol.glb",
-      "original": "blaster-b.glb",
-      "bytes": 34380,
-      "sha256": "7df4457ed864bc0714fc33059ac56d198304092093b1e78dc407b6c829945a4f"
+      "author": "Tabasco",
+      "source": "https://opengameart.org/node/3609",
+      "license": "CC0-1.0",
+      "original": "m1911.blend",
+      "sourceSha256": "062b7ed5b6fa76c2222b4477d6c02ccac79f1639385c9c981bf742d96b97bb16",
+      "modifications": "Rigid mesh; transforms baked into metres and -Z forward; legacy materials converted to PBR steel and walnut.",
+      "muzzle": [
+        0,
+        0.08,
+        -0.21
+      ],
+      "bytes": 72812,
+      "sha256": "ecdc3bcfbd35b9f13a3b275f3ba5adecdf69a4bc7234c83019752d9d80445729"
     },
     {
       "path": "models/sniper.glb",
-      "original": "blaster-e.glb",
-      "bytes": 75444,
-      "sha256": "df3e35c9286d7bfe8bde2ff7231ef40ff89b1e7caa52fbf80ea685cb601de3ca"
+      "author": "Tabasco",
+      "source": "https://opengameart.org/node/3609",
+      "license": "CC0-1.0",
+      "original": "dragunov.blend",
+      "sourceSha256": "ccdc960c722b58752cf33cd04f391b7fb9ea9a2352d4299c3605c409d5868eda",
+      "modifications": "Rigid mesh; transforms baked into metres and -Z forward; legacy materials converted to PBR steel and walnut.",
+      "muzzle": [
+        0,
+        0.065,
+        -0.86
+      ],
+      "bytes": 152140,
+      "sha256": "ee1b3125bfb90c5b9c09bf8fb5fe5c1fe6943671542dc8695d9f2f94da426e85"
+    },
+    {
+      "path": "models/soldier.glb",
+      "author": "Quaternius (Tomás Laulhé)",
+      "pack": "Ultimate Modular Men",
+      "source": "https://quaternius.com/packs/ultimatemodularcharacters.html",
+      "download": "https://api.github.com/repos/trebeljahr/quaternius-showcase/git/blobs/ac1ea33eb1f12541acba6821bc8b266c9c5cb315",
+      "gitBlob": "ac1ea33eb1f12541acba6821bc8b266c9c5cb315",
+      "sourceSha256": "1bfe621cb75ab23d9ef6b2bc363479cc4e907aa035cfc4f3034e6137482b32b2",
+      "license": "CC0-1.0",
+      "modifications": "Normalized to 1.75 m; authored holding pose, Idle/Walk/Crouch/CrouchWalk clips and Alpha/Bravo uniform variants.",
+      "bytes": 974052,
+      "sha256": "88016addaaa905de06104525c6d7aadf06848307a12a38b9b8b2327ed3fd115e"
     },
     {
       "path": "models/grenade.glb",

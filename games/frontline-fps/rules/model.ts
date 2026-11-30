@@ -3,9 +3,9 @@ import { MAPS, type ArenaMap, type Block, type MapId, type Vec3 } from '../maps/
 
 export type WeaponId = 'rifle' | 'pistol' | 'sniper';
 export const WEAPONS = {
-  rifle: { title:'AR-47', magazine:30, reserve:120, interval:.105, reload:2.35, damage:29, spread:.012, range:100, speed:5.3 },
-  pistol: { title:'P-12', magazine:12, reserve:60, interval:.23, reload:1.4, damage:25, spread:.009, range:65, speed:6.1 },
-  sniper: { title:'SR-08', magazine:5, reserve:25, interval:1.25, reload:3, damage:95, spread:.0015, range:140, speed:4.3 },
+  rifle: { title:'AK-47', magazine:30, reserve:120, interval:.105, reload:2.35, damage:29, spread:.012, range:100, speed:5.3 },
+  pistol: { title:'M1911', magazine:12, reserve:60, interval:.23, reload:1.4, damage:25, spread:.009, range:65, speed:6.1 },
+  sniper: { title:'SVD', magazine:5, reserve:25, interval:1.25, reload:3, damage:95, spread:.0015, range:140, speed:4.3 },
 } as const;
 export type Command = { forward?: number; strafe?: number; yaw?: number; pitch?: number; fire?: boolean; reload?: boolean; grenade?: boolean; jump?: boolean; crouch?: boolean; sprint?: boolean; aim?: boolean; weapon?: WeaponId };
 export type Controller = 'human' | 'ai' | 'external';
@@ -22,23 +22,34 @@ export type Blast = { pos:Vec3; age:number };
 export type CombatEvent = { kind:'shot'|'reload'|'grenade'|'explosion'|'kill'|'hit'|'impact'; actor:number; victim?:number; weapon?:WeaponId|'grenade'; pos:Vec3; headshot?:boolean; direction?:Vec3; normal?:Vec3 };
 export type Match = {
   map:ArenaMap; fighters:Fighter[]; grenades:Grenade[]; traces:Trace[]; blasts:Blast[]; events:CombatEvent[];
-  feed:{text:string; team:0|1; time:number}[]; time:number; remaining:number; phase:'menu'|'playing'|'paused'|'finished';
+  feed:{text:string; team:0|1; time:number;actor?:number;victim?:number;weapon?:WeaponId|'grenade';headshot?:boolean}[]; time:number; remaining:number; phase:'menu'|'playing'|'paused'|'finished';
   scores:[number,number]; goal:number; winner:0|1|'draw'|null; seed:number; serial:number; nav:NavMesh;
 };
-export const STEP = 1 / 60, RADIUS = .32, HEIGHT = 1.75;
+export const STEP = 1 / 60, RADIUS = .32, HEIGHT = 1.75, STEP_HEIGHT = .28;
 const clamp = (n:number,a:number,b:number) => Math.max(a,Math.min(b,n));
 const copy = (p:Vec3):Vec3 => ({...p});
 export function random(m:Match):number { m.seed = (Math.imul(m.seed,1664525)+1013904223)>>>0; return m.seed/4294967296; }
 export function direction(yaw:number,pitch:number):Vec3 { const c=Math.cos(pitch);return {x:-Math.sin(yaw)*c,y:Math.sin(pitch),z:-Math.cos(yaw)*c}; }
 export function eye(p:Fighter):Vec3 { return {x:p.pos.x,y:p.pos.y+(p.crouch?1.05:1.57),z:p.pos.z}; }
 function inside(pos:Vec3,b:Block,r=0):boolean { return Math.abs(pos.x-b.x)<b.w/2+r && Math.abs(pos.z-b.z)<b.d/2+r; }
-export function obstructed(map:ArenaMap,pos:Vec3,r=RADIUS):boolean {
-  return Math.abs(pos.x)>map.width/2-r-.6 || Math.abs(pos.z)>map.depth/2-r-.6 || map.blocks.some(b=>b.solid && b.y-b.h/2<pos.y+1.65 && b.y+b.h/2>pos.y+.25 && inside(pos,b,r));
+export function obstructed(map:ArenaMap,pos:Vec3,r=RADIUS,height=HEIGHT):boolean {
+  return Math.abs(pos.x)>map.width/2-r-.6 || Math.abs(pos.z)>map.depth/2-r-.6 || map.blocks.some(b=>b.solid && b.y-b.h/2<pos.y+height-.01 && b.y+b.h/2>pos.y+.035 && inside(pos,b,r));
+}
+/** Highest supporting top below the feet; also used for ledge landings and grounded jumps. */
+export function groundHeight(map:ArenaMap,pos:Vec3,ceiling=pos.y+.06,r=RADIUS*.6):number {
+  let floor=0;for(const b of map.blocks)if(b.solid&&inside(pos,b,r)&&b.y+b.h/2<=ceiling)floor=Math.max(floor,b.y+b.h/2);return floor;
+}
+export function grounded(map:ArenaMap,p:Pick<Fighter,'pos'|'vy'>):boolean {
+  return p.vy<=0&&Math.abs(p.pos.y-groundHeight(map,p.pos))<.06;
 }
 export function buildNavigation(map:ArenaMap):NavMesh {
-  const cell=.8, columns=Math.ceil(map.width/cell),rows=Math.ceil(map.depth/cell),walkable=new Uint8Array(columns*rows);
-  for(let z=0;z<rows;z++) for(let x=0;x<columns;x++) walkable[z*columns+x]=obstructed(map,{x:-map.width/2+(x+.5)*cell,y:0,z:-map.depth/2+(z+.5)*cell},.08)?0:1;
-  return new NavMesh({origin:[-map.width/2,-map.depth/2],cellSize:cell,columns,rows,heights:new Float32Array(columns*rows),walkable,maxStepHeight:.3});
+  const cell=.5, columns=Math.ceil(map.width/cell),rows=Math.ceil(map.depth/cell),walkable=new Uint8Array(columns*rows),heights=new Float32Array(columns*rows);
+  for(let z=0;z<rows;z++) for(let x=0;x<columns;x++){
+    const pos={x:-map.width/2+(x+.5)*cell,y:0,z:-map.depth/2+(z+.5)*cell};
+    for(const b of map.blocks)if((b.kind==='stair'||b.kind==='platform')&&inside(pos,b))pos.y=Math.max(pos.y,b.y+b.h/2);
+    const index=z*columns+x;heights[index]=pos.y;walkable[index]=obstructed(map,{...pos,y:pos.y+STEP_HEIGHT},.08,HEIGHT-STEP_HEIGHT)?0:1;
+  }
+  return new NavMesh({origin:[-map.width/2,-map.depth/2],cellSize:cell,columns,rows,heights,walkable,maxStepHeight:STEP_HEIGHT});
 }
 const freshAmmo = ():Fighter['ammo'] => Object.fromEntries(Object.entries(WEAPONS).map(([id,w])=>[id,{clip:w.magazine,reserve:w.reserve}])) as Fighter['ammo'];
 export function createMatch(mapId:MapId='dust-route',seed=20261129,teamSize=5):Match {
@@ -75,12 +86,12 @@ function hurt(m:Match,victim:Fighter,damage:number,actor:Fighter,weapon:WeaponId
   if(victim.hp>0)return;
   victim.alive=false;victim.respawn=3;victim.deaths++;actor.kills++;m.scores[actor.team]++;
   m.events.push({kind:'kill',actor:actor.id,victim:victim.id,pos:copy(victim.pos),weapon,headshot});
-  m.feed.unshift({text:`${actor.name}  ${weapon==='grenade'?'HE':WEAPONS[weapon].title}${headshot?' HEAD':''}  ${victim.name}`,team:actor.team,time:m.time});m.feed.length=Math.min(5,m.feed.length);
+  m.feed.unshift({text:`${actor.name}  ${weapon==='grenade'?'HE':WEAPONS[weapon].title}${headshot?' HEAD':''}  ${victim.name}`,team:actor.team,time:m.time,actor:actor.id,victim:victim.id,weapon,headshot});m.feed.length=Math.min(5,m.feed.length);
 }
 function shoot(m:Match,p:Fighter):void {
   const weapon=WEAPONS[p.weapon],ammo=p.ammo[p.weapon];if(!p.alive||p.cooldown>0||p.reload>0||p.switching>0||ammo.clip===0)return;
   ammo.clip--;p.cooldown=weapon.interval;p.muzzle=.07;
-  const spread=weapon.spread*(p.aiming?.35:1)*(p.moving?2.4:1)*(p.pos.y>.05?3:1)*(1+p.recoil*.6);
+  const spread=weapon.spread*(p.aiming?.35:1)*(p.moving?2.4:1)*(grounded(m.map,p)?1:3)*(1+p.recoil*.6);
   const dir=direction(p.yaw+(random(m)-.5)*spread*2,p.pitch+(random(m)-.5)*spread*2),from=eye(p);
   let distance=coverDistance(m.map,from,dir,weapon.range),victim:Fighter|undefined,headshot=false;
   for(const enemy of m.fighters){
@@ -115,20 +126,28 @@ function throwGrenade(m:Match,p:Fighter):void {
   m.events.push({kind:'grenade',actor:p.id,pos:copy(p.pos)});
 }
 export function moveFighter(map:ArenaMap,p:Fighter,c:Command,dt:number):void {
-  p.crouch=!!c.crouch;p.aiming=!!c.aim;
+  p.crouch=!!c.crouch||(p.crouch&&obstructed(map,p.pos,RADIUS,HEIGHT));p.aiming=!!c.aim;
   if(c.yaw!==undefined)p.yaw=Number.isFinite(c.yaw)?c.yaw:p.yaw;
   if(c.pitch!==undefined)p.pitch=clamp(Number.isFinite(c.pitch)?c.pitch:0,-1.45,1.45);
-  if(c.jump&&p.pos.y<=.001)p.vy=6;
+  const onGround=grounded(map,p);if(c.jump&&onGround)p.vy=6;
   let f=clamp(c.forward??0,-1,1),s=clamp(c.strafe??0,-1,1);const length=Math.hypot(f,s);if(length>1){f/=length;s/=length;}
   p.moving=length>.05;const speed=WEAPONS[p.weapon].speed*(p.crouch?.48:c.sprint?1.22:p.aiming?.7:1);
   const dx=(-Math.sin(p.yaw)*f+Math.cos(p.yaw)*s)*speed*dt,dz=(-Math.cos(p.yaw)*f-Math.sin(p.yaw)*s)*speed*dt;
-  const candidate=copy(p.pos);candidate.x+=dx;if(!obstructed(map,candidate))p.pos.x=candidate.x;
-  candidate.x=p.pos.x;candidate.z+=dz;if(!obstructed(map,candidate))p.pos.z=candidate.z;
+  const height=p.crouch?1.2:HEIGHT;
+  for(const [axis,delta] of [['x',dx],['z',dz]] as const){
+    const candidate=copy(p.pos);candidate[axis]+=delta;
+    if(!obstructed(map,candidate,RADIUS,height)){p.pos[axis]=candidate[axis];continue;}
+    if(onGround&&p.vy<=0){
+      const top=groundHeight(map,candidate,p.pos.y+STEP_HEIGHT,RADIUS);candidate.y=top;
+      if(top>p.pos.y+.035&&!obstructed(map,candidate,RADIUS,height)){p.pos[axis]=candidate[axis];p.pos.y=top;}
+    }
+  }
+  if(onGround&&p.vy<=0){const floor=groundHeight(map,p.pos);if(p.pos.y-floor<=STEP_HEIGHT)p.pos.y=floor;}
   p.vy-=18*dt;const oldY=p.pos.y;p.pos.y+=p.vy*dt;
-  let floor=0;for(const b of map.blocks)if(b.solid&&inside(p.pos,b,RADIUS*.6)&&b.y+b.h/2<=oldY+.08)floor=Math.max(floor,b.y+b.h/2);
+  const floor=groundHeight(map,p.pos,oldY+.06);
   if(p.pos.y<=floor){p.pos.y=floor;p.vy=0;}
   // Prevent jumping through the tunnel ceiling.
-  for(const b of map.blocks)if(b.solid&&inside(p.pos,b)&&oldY+HEIGHT<=b.y-b.h/2&&p.pos.y+HEIGHT>b.y-b.h/2){p.pos.y=b.y-b.h/2-HEIGHT;p.vy=0;}
+  for(const b of map.blocks)if(b.solid&&inside(p.pos,b,RADIUS)&&oldY+height<=b.y-b.h/2+.001&&p.pos.y+height>b.y-b.h/2){p.pos.y=b.y-b.h/2-height;p.vy=0;}
 }
 const angleDiff=(a:number,b:number)=>Math.atan2(Math.sin(a-b),Math.cos(a-b));
 function botCommand(m:Match,p:Fighter,dt:number):Command {
@@ -150,8 +169,8 @@ function botCommand(m:Match,p:Fighter,dt:number):Command {
   }
   if(p.path.length===0||Math.hypot(p.path.at(-1)!.x-p.pos.x,p.path.at(-1)!.z-p.pos.z)<1){
     p.route=(p.route+1+Math.floor(random(m)*3))%m.map.routes.length;const goal=m.map.routes[p.route]!;
-    const path=m.nav.findPath([p.pos.x,0,p.pos.z],[goal.x,0,goal.z],{radius:RADIUS},new NavMeshPath());
-    p.path=Array.from({length:path.pointCount},(_,i)=>({x:path.points[i*3]!,y:0,z:path.points[i*3+2]!}));
+    const path=m.nav.findPath([p.pos.x,p.pos.y,p.pos.z],[goal.x,goal.y,goal.z],{radius:RADIUS},new NavMeshPath());
+    p.path=Array.from({length:path.pointCount},(_,i)=>({x:path.points[i*3]!,y:path.points[i*3+1]!,z:path.points[i*3+2]!}));
   }
   while(p.path.length&&Math.hypot(p.path[0]!.x-p.pos.x,p.path[0]!.z-p.pos.z)<.55)p.path.shift();
   const waypoint=p.path[0],yaw=waypoint?Math.atan2(p.pos.x-waypoint.x,p.pos.z-waypoint.z):p.yaw;

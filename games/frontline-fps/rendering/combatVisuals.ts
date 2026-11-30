@@ -3,7 +3,7 @@ import type { Vec3 } from '../maps/maps';
 
 /** Barrel centres measured in the vendored GLBs' model coordinates (-Z is forward). */
 export const MUZZLES:Record<WeaponId,[number,number,number]>={
-  rifle:[0,.07955,-.37],pistol:[0,.01318,-.2601],sniper:[-.045,.03,0],
+  rifle:[0,.07,-.61],pistol:[0,.08,-.21],sniper:[0,.065,-.86],
 };
 
 export function collapsePose(p:Pick<Fighter,'alive'|'respawn'|'id'>&{crouch?:boolean}){

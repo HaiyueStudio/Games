@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "mode": "built-in image_gen",
+  "created": "2026-11-29",
+  "source": "Original image generated for Frontline FPS; no reference images.",
+  "prompt": "Use case: ui-mockup. Asset type: a production-ready transparent HUD icon atlas for a modern first-person tactical shooter. Create ONE 1024x512 PNG with exactly TWO evenly sized square cells side by side. Left cell: a bold, simple medical plus/cross representing health. Right cell: a bold symmetric shield representing armor. Each symbol occupies 65% of its own cell, precisely centered, with equal visual weight and generous transparent padding. Both icons are neutral ivory-white with a very subtle cool metallic bevel and crisp silhouettes; they must stay instantly recognizable when rendered at 28x28 pixels over a moving 3D game. Restrained tactical interface style, clean and polished. True transparent RGBA background, including the space around both symbols. No text, no numbers, no labels, no colored background, no grid, no watermark, no logos, no decorative objects, no glowing halo, no cast shadow outside the silhouette.",
+  "files": [
+    {
+      "path": "hud-icons.png",
+      "bytes": 567328,
+      "sha256": "b1bac5ba25d47af1078dfa37545a7b7728e4f88bbada242902a1d35774469e93",
+      "width": 1774,
+      "height": 887,
+      "format": "RGBA PNG",
+      "uvConvention": "offsetU, offsetV, sizeU, sizeV (Engine GuiImage)",
+      "uv": {
+        "health": [
+          0.04,
+          0.08,
+          0.42,
+          0.84
+        ],
+        "armor": [
+          0.54,
+          0.08,
+          0.42,
+          0.84
+        ]
+      }
+    }
+  ]
+}

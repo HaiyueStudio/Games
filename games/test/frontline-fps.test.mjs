@@ -4,7 +4,7 @@ import { registerHooks } from 'node:module';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 const hook=registerHooks({resolve(specifier,context,next){return next(/\/(frontline-fps|session)\//.test(context.parentURL??'')&&specifier.startsWith('.')&&!/\.[a-z]+$/i.test(specifier)?`${specifier}.ts`:specifier,context);}});
-const {createMatch,tick,STEP,WEAPONS,eye,visible,obstructed,rayBox}=await import('../frontline-fps/rules/model.ts');
+const {createMatch,tick,moveFighter,grounded,STEP,WEAPONS,eye,visible,obstructed,rayBox}=await import('../frontline-fps/rules/model.ts');
 const {MAPS}=await import('../frontline-fps/maps/maps.ts');
 const {isPreferences}=await import('../frontline-fps/rules/preferences.ts');
 const {instantiateModel}=await import('../frontline-fps/rendering/modelInstances.ts');
@@ -12,8 +12,11 @@ const {crosshairRects,collapsePose,MUZZLES,sniperRecoil,scopeGeometry,explosionS
 const {capturesGameKey,GAME_KEY_CODES}=await import('../frontline-fps/input/keyboard.ts');
 const {CombatAudio}=await import('../frontline-fps/audio/CombatAudio.ts');
 const {ExplosionEffects}=await import('../frontline-fps/rendering/ExplosionEffects.ts');
+const {HUD_COLORS,fighterColor,scoreRows,shortName}=await import('../frontline-fps/ui/presentation.ts');
 const {COMBAT_CUES,CUE_SECONDS,audibleEvent,synthesizeCue}=await import('../frontline-fps/audio/cues.ts');hook.deregister();
 const {Entity,CartesianTransform3D,Mesh3D,createBox3D,PbrMaterial}=await import('@haiyue/engine');
+const {GuiImageBatch}=await import('@haiyue/engine/gui');
+const {loadGltfModel,disposeGltfModel,applyGltfAnimationClip}=await import('@haiyue/extensions/gltf');
 function controlled(map='ice-arena',teamSize=1){const m=createMatch(map,42,teamSize);m.phase='playing';for(const p of m.fighters){p.controller='external';p.protection=0;}return m;}
 function step(m,n,commands=new Map()){for(let i=0;i<n;i++)tick(m,commands);}
 function duel(m){const a=m.fighters[0],b=m.fighters.at(-1);a.pos={x:0,y:0,z:10};a.yaw=0;b.pos={x:0,y:0,z:4};b.yaw=Math.PI;return [a,b];}
@@ -23,8 +26,38 @@ test('maps expose clear provenance labels, safe spawns and engine NavMesh routes
     const m=createMatch(map.id);assert.equal(m.fighters.length,10);
     for(const spawn of map.spawns.flat())assert.equal(obstructed(map,spawn),false,`${map.id} spawn`);
     for(const route of map.routes)assert.equal(obstructed(map,route),false,`${map.id} route ${JSON.stringify(route)}`);
-    for(const start of map.spawns.flat())for(const route of map.routes){const path=m.nav.findPath([start.x,0,start.z],[route.x,0,route.z],{radius:.32});assert.equal(path.status,'complete',`${map.id}: connected routes`);}
+    for(const start of map.spawns.flat())for(const route of map.routes){const path=m.nav.findPath([start.x,start.y,start.z],[route.x,route.y,route.z],{radius:.32});assert.equal(path.status,'complete',`${map.id}: connected route ${JSON.stringify(route)}`);assert.ok(Math.abs(path.resolvedTarget[1]-route.y)<.01,'navigation resolves the actual fighting level');}
   }
+});
+test('Dust stairs can be walked in both directions, and jumping from the terrace uses its support height',()=>{
+  const m=controlled('dust-route'),p=m.fighters[0];p.pos={x:29.5,y:0,z:-2.8};p.yaw=0;
+  for(let i=0;i<120;i++)moveFighter(m.map,p,{forward:1},STEP);
+  assert.ok(p.pos.z<-12);assert.equal(p.pos.y,1.8);assert.equal(grounded(m.map,p),true);
+  moveFighter(m.map,p,{jump:true},STEP);assert.ok(p.vy>5);let apex=p.pos.y;
+  for(let i=0;i<65;i++){moveFighter(m.map,p,{},STEP);apex=Math.max(apex,p.pos.y);}
+  assert.ok(apex>2.7&&apex<2.85);assert.equal(p.pos.y,1.8);assert.equal(grounded(m.map,p),true);
+  for(let i=0;i<120;i++)moveFighter(m.map,p,{forward:-1},STEP);
+  assert.ok(p.pos.z>-4);assert.equal(p.pos.y,0);
+});
+test('Dust boxes require jumping, support stable landings, and allow a second elevated jump without air jumps',()=>{
+  const m=controlled('dust-route'),p=m.fighters[0];p.pos={x:3.1,y:0,z:26};p.yaw=0;
+  for(let i=0;i<60;i++)moveFighter(m.map,p,{forward:1},STEP);
+  assert.ok(p.pos.z>24.8);assert.equal(p.pos.y,0);
+  moveFighter(m.map,p,{jump:true,forward:1},STEP);
+  for(let i=0;i<13;i++)moveFighter(m.map,p,{forward:1},STEP);
+  const vy=p.vy;moveFighter(m.map,p,{jump:true},STEP);assert.ok(p.vy<vy,'jump does not reset upward velocity in the air');
+  for(let i=0;i<55;i++)moveFighter(m.map,p,{},STEP);
+  assert.equal(p.pos.y,.7);assert.equal(grounded(m.map,p),true);
+  p.yaw=-Math.atan2(1,1.5);moveFighter(m.map,p,{jump:true,forward:1},STEP);
+  for(let i=0;i<18;i++)moveFighter(m.map,p,{forward:1},STEP);
+  for(let i=0;i<55;i++)moveFighter(m.map,p,{},STEP);
+  assert.equal(p.pos.y,1.4);assert.equal(grounded(m.map,p),true);
+});
+test('a crouched player cannot stand or jump through a low solid ceiling',()=>{
+  const m=controlled(),p=m.fighters[0],map={...m.map,blocks:[{x:12,y:1.5,z:10,w:4,h:.4,d:4,kind:'wall',solid:true}]};
+  p.pos={x:12,y:0,z:10};p.crouch=true;
+  for(let i=0;i<30;i++){moveFighter(map,p,{jump:i===0},STEP);assert.equal(p.crouch,true);assert.ok(p.pos.y+1.2<=1.301);}
+  p.pos={x:12,y:0,z:6};moveFighter(map,p,{},STEP);assert.equal(p.crouch,false);
 });
 test('automatic rifle cadence, empty magazines and finite reserve reload',()=>{
   const m=controlled(),p=m.fighters[0];p.yaw=Math.PI/2;
@@ -55,6 +88,23 @@ test('wall impacts identify the actual contact face and body hits carry a blood 
 
 test('crosshair has equal gaps, arm lengths and mirrored edges at even, odd and portrait sizes',()=>{
   for(const [w,h] of [[1280,800],[1279,799],[800,1280]]){const [top,bottom,left,right]=crosshairRects(w,h);assert.equal(top.y+top.height+bottom.y,h);assert.equal(left.x+left.width+right.x,w);assert.equal(top.x+top.width/2,w/2);assert.equal(left.y+left.height/2,h/2);assert.equal(top.height,bottom.height);assert.equal(left.width,right.width);}
+});
+
+test('HUD colors and scoreboard order are relative to the local team, with a separate current-player color and bounded Unicode names',()=>{
+  const m=createMatch('ice-arena'),local=m.fighters[5];assert.equal(fighterColor(local,local),HUD_COLORS.self);assert.equal(fighterColor(m.fighters[6],local),HUD_COLORS.ally);assert.equal(fighterColor(m.fighters[0],local),HUD_COLORS.enemy);
+  const rows=scoreRows(m,local);assert.ok(rows.slice(0,5).every(f=>f.team===local.team));assert.equal(new Set(rows.map(f=>f.id)).size,10);
+  assert.equal(shortName('ALICE'),'ALICE');assert.equal(shortName('ABCDEFGHIJKLMNOP'),'ABCDEFGHIJKLMNOP');const long=shortName('友军名称一二三四五六七八九十');assert.ok(long.endsWith('…'));assert.ok([...long].length<=10);
+});
+
+test('generated HUD atlas retains transparent RGBA, square icon UVs and its recorded image generation prompt and hash',()=>{
+  const base=new URL('../frontline-fps/assets/ui/',import.meta.url),record=JSON.parse(readFileSync(new URL('provenance.json',base))),file=record.files[0],bytes=readFileSync(new URL(file.path,base));
+  assert.equal(record.mode,'built-in image_gen');assert.match(record.prompt,/transparent.*HUD|HUD.*transparent/);assert.equal(bytes.length,file.bytes);assert.equal(createHash('sha256').update(bytes).digest('hex'),file.sha256);assert.equal(bytes.readUInt32BE(16),file.width);assert.equal(bytes.readUInt32BE(20),file.height);assert.equal(bytes[25],6);
+  for(const uv of Object.values(file.uv)){
+    const batch=new GuiImageBatch();batch.addImage({source:{width:file.width,height:file.height},uv,x:0,y:0,width:36,height:36,color:[1,1,1,1]});batch.rebuild();
+    const group=batch.groups[0],stride=group.vertexData.length/group.vertexCount,u=[],v=[];for(let i=0;i<group.vertexCount;i++){u.push(group.vertexData[i*stride+2]);v.push(group.vertexData[i*stride+3]);}
+    assert.ok(Math.abs((Math.max(...u)-Math.min(...u))*file.width-(Math.max(...v)-Math.min(...v))*file.height)<.01,'Engine batch actually samples a square icon, rather than stretching the shield');assert.ok(Math.min(...u)>=0&&Math.max(...u)<=1&&Math.min(...v)>=0&&Math.max(...v)<=1);
+  }
+  assert.ok(file.uv.health[0]+file.uv.health[2]<file.uv.armor[0]);
 });
 
 test('sniper shot produces a strong shoulder kick and fully settles before the next round',()=>{
@@ -204,9 +254,20 @@ test('vendored models retain the CC0 license, source and SHA256 integrity',()=>{
   for(const asset of provenance.files){
     const bytes=readFileSync(new URL(asset.path,base));assert.equal(bytes.length,asset.bytes);assert.equal(createHash('sha256').update(bytes).digest('hex'),asset.sha256);if(!asset.path.endsWith('.glb'))continue;assert.equal(bytes.readUInt32LE(0),0x46546c67);
     const muzzle=MUZZLES[asset.path.split('/').at(-1).replace('.glb','')];if(!muzzle)continue;
-    const jsonLength=bytes.readUInt32LE(12),gltf=JSON.parse(bytes.toString('utf8',20,20+jsonLength)),accessor=gltf.accessors[gltf.meshes[0].primitives[0].attributes.POSITION],view=gltf.bufferViews[accessor.bufferView],vertices=[];
-    assert.equal(accessor.componentType,5126);assert.ok(Math.abs(muzzle[2]-accessor.min[2])<.001,`${asset.path}: barrel front`);
-    for(let i=0;i<accessor.count;i++){const offset=28+jsonLength+(view.byteOffset??0)+(accessor.byteOffset??0)+i*(view.byteStride??12),z=bytes.readFloatLE(offset+8);if(z<accessor.min[2]+.01)vertices.push([bytes.readFloatLE(offset),bytes.readFloatLE(offset+4)]);}
+    const jsonLength=bytes.readUInt32LE(12),gltf=JSON.parse(bytes.toString('utf8',20,20+jsonLength)),accessors=gltf.meshes.flatMap(m=>m.primitives.map(p=>gltf.accessors[p.attributes.POSITION])),front=Math.min(...accessors.map(a=>a.min[2])),vertices=[];
+    assert.ok(Math.abs(muzzle[2]-front)<.001,`${asset.path}: barrel front across every material primitive`);
+    for(const accessor of accessors){assert.equal(accessor.componentType,5126);const view=gltf.bufferViews[accessor.bufferView];for(let i=0;i<accessor.count;i++){const offset=28+jsonLength+(view.byteOffset??0)+(accessor.byteOffset??0)+i*(view.byteStride??12),z=bytes.readFloatLE(offset+8);if(z<front+.0002)vertices.push([bytes.readFloatLE(offset),bytes.readFloatLE(offset+4)]);}}
     assert.ok(vertices.length>0);for(const axis of [0,1]){const values=vertices.map(p=>p[axis]),centre=(Math.min(...values)+Math.max(...values))/2;assert.ok(Math.abs(muzzle[axis]-centre)<.003,`${asset.path}: muzzle centred on barrel geometry`);}
+    if(!asset.path.endsWith('pistol.glb')){const ys=vertices.map(p=>p[1]);assert.ok(Math.max(...ys)-Math.min(...ys)<.07,`${asset.path}: narrow barrel cap faces forward, rather than the tall butt plate`);}
   }
+});
+test('SWAT GPU skin palettes are independent between fighters, with holding and crouch clips',async()=>{
+  const bytes=readFileSync(new URL('../frontline-fps/assets/models/soldier.glb',import.meta.url)),url='data:model/gltf-binary;base64,'+bytes.toString('base64'),a=await loadGltfModel(url,{assetManager:null});let b;
+  try{
+    b=await loadGltfModel(url,{assetManager:null});assert.deepEqual(a.animationClips.map(c=>c.name),['Idle','Walk','Crouch','CrouchWalk']);assert.deepEqual(a.materialVariants,['Alpha','Bravo']);
+    const geometries=root=>{const result=[];const visit=e=>{const mesh=e.getComponent(Mesh3D);if(mesh)result.push(mesh.geometry);for(const c of e.children)visit(c);};visit(root);return result;},ga=geometries(a.root),gb=geometries(b.root),digest=geometry=>{const m=geometry.skinning.jointMatrices;return createHash('sha256').update(Buffer.from(m.buffer,m.byteOffset,m.byteLength)).digest('hex');};
+    assert.ok(ga.length>=4);assert.equal(ga.length,gb.length);assert.ok(ga.every((geometry,i)=>geometry.skinning&&geometry!==gb[i]&&geometry.skinning.jointMatrices!==gb[i].skinning.jointMatrices));
+    const original=gb.map(digest);applyGltfAnimationClip(a.animationClips.find(c=>c.name==='Walk'),.2);assert.ok(ga.some((geometry,i)=>digest(geometry)!==original[i]),'walk changes the actual skin matrices uploaded to the GPU');assert.deepEqual(gb.map(digest),original,'another fighter retains its own pose');
+    applyGltfAnimationClip(a.animationClips.find(c=>c.name==='Crouch'),0);assert.ok(ga.every(geometry=>geometry.skinning.jointMatrices.every(Number.isFinite)),'crouch produces finite GPU skin palettes');
+  }finally{disposeGltfModel(a);if(b)disposeGltfModel(b);}
 });

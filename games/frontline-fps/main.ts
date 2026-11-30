@@ -19,20 +19,21 @@ const audio=new CombatAudio();let view:ArenaView|undefined,hud:FpsHud|undefined,
 let match=createMatch(query.get('map')==='ice-arena'?'ice-arena':'dust-route',Number(query.get('seed')??20261129));
 let preferences:Preferences={map:match.map.id,muted:false,ai:false,matches:0,wins:0,kills:0},recorded=false;
 const save=new SingleSlotGameSave<Preferences>({gameId:'frontline-fps',name:'前线交锋设置与战绩',validateData:isPreferences,...(verify?{backend:new MemorySaveBackend()}:{})});
-const disposePad=installGamepad('frontline-fps',()=>match.phase==='playing');
 let firing=false,aiming=false,grenade=false,reload=false,jump=false,selected:WeaponId|undefined,accumulator=0;
 let lookYaw=0,lookPitch=0;
 let onlinePaused=false;
 const browserKeyboard=(navigator as Navigator&{keyboard?:GameKeyboard}).keyboard;
 const keyboard=browserKeyboard&&typeof browserKeyboard.lock==='function'&&typeof browserKeyboard.unlock==='function'?browserKeyboard:undefined;
-let keyboardLocked=false,keyboardLease=false,keyboardGeneration=0,ownsFullscreen=false;
+let keyboardLocked=false,keyboardLease=false,keyboardGeneration=0,ownsFullscreen=false,pointerReleaseExpected=false;
 const network=new NetworkClient({
   match(state,id,reset,respawn){match=state;if(reset){audio.reset();viewId=id;view?.setMap(match.map);view?.setFighters(match.fighters);if(!network.connected)onlinePaused=true;}if(reset||respawn)syncLook();hud?.showConnection(false);},
-  status(status){if(status.active&&!status.connected){clearInput();onlinePaused=true;unlockPointer();}},
+  status(status){if(status.active&&!status.connected){clearInput();onlinePaused=true;network.pause(true);hud?.showWeapons(false);unlockPointer();}},
   events(events){dispatchCombat(events);},
 });
 function dispatchCombat(events:CombatEvent[]):void{const p=match.fighters[viewId]??match.fighters[0]!;for(const event of events){view?.combat(event,match.time);audio.play(event,{id:p.id,pos:eye(p),yaw:p.yaw});}}
 const me=()=>match.fighters[network.active?network.playerId:0]!;
+function gameplayInput():boolean{return match.phase==='playing'&&(!network.active||!onlinePaused)&&!hud?.weaponsOpen;}
+const disposePad=installGamepad('frontline-fps',()=>gameplayInput());
 const defaultServer=()=>query.get('server')??`${location.protocol==='https:'?'wss':'ws'}://${['localhost','127.0.0.1'].includes(location.hostname)&&query.get('online')!=='1'?'localhost:8787':location.host}/ws`;
 function clearInput():void{keys.clear();firing=false;aiming=false;grenade=false;reload=false;jump=false;selected=undefined;tab=false;external.clear();network.release();}
 function releaseKeyboard():void{keyboardGeneration++;if(keyboardLease)keyboard?.unlock();keyboardLease=false;keyboardLocked=false;}
@@ -45,7 +46,7 @@ async function fullscreen():Promise<void>{
   if(document.fullscreenElement){releaseKeyboard();await document.exitFullscreen();ownsFullscreen=false;return;}
   try{await document.documentElement.requestFullscreen({navigationUI:'hide'});ownsFullscreen=true;}catch{/* Ordinary game-key cancellation remains active when fullscreen/keyboard lock is unavailable. */}
 }
-function unlockPointer():void{releaseKeyboard();if(document.pointerLockElement===canvas)document.exitPointerLock();}
+function unlockPointer():void{releaseKeyboard();if(document.pointerLockElement===canvas){pointerReleaseExpected=true;document.exitPointerLock();}}
 function captureKey(event:KeyboardEvent):void{if(capturesGameKey(event.code,match.phase==='playing'&&(!network.active||!onlinePaused),document.pointerLockElement===canvas||document.activeElement===canvas,!!hud?.connectionOpen))event.preventDefault();}
 function syncLook():void{lookYaw=me().yaw;lookPitch=me().pitch;}
 function persist():void{preferences={...preferences,muted:audio.muted,...(!network.active?{map:match.map.id,ai:me().controller==='ai'}:{})};save.save(preferences);}
@@ -59,22 +60,26 @@ function toggleAi():void{
 function changeMap(id:MapId):void{
   if(network.active)throw Error('联机地图由房间决定');
   if(!Object.hasOwn(MAPS,id))throw Error('Unknown arena map');
-  audio.reset();const controller=match.fighters[0]!.controller,phase=match.phase==='playing'?'playing':'menu';
+  hud?.showWeapons(false);audio.reset();const controller=match.fighters[0]!.controller,phase=match.phase==='playing'?'playing':'menu';
   match=createMatch(id,Number(query.get('seed')??20261129));match.fighters[0]!.controller=controller;match.phase=phase;
   viewId=0;accumulator=0;clearInput();syncLook();view?.setMap(match.map);view?.setFighters(match.fighters);
   recorded=false;persist();
 }
-function pause():void{if(network.active){onlinePaused=true;accumulator=0;clearInput();unlockPointer();audio.pause();return;}if(match.phase==='playing'){match.phase='paused';clearInput();unlockPointer();audio.pause();}}
+function pause():void{hud?.showWeapons(false);if(network.active){onlinePaused=true;accumulator=0;clearInput();network.pause(true);unlockPointer();audio.pause();return;}if(match.phase==='playing'){match.phase='paused';accumulator=0;clearInput();unlockPointer();audio.pause();}}
 function start(requestLock=true):void{
-  if(network.active){if(!network.connected||match.phase==='finished')return;onlinePaused=false;accumulator=0;clearInput();syncLook();void audio.unlock().catch(console.error);if(requestLock&&me().controller==='human')void canvas.requestPointerLock()?.catch(()=>{});return;}
+  hud?.showWeapons(false);
+  if(network.active){if(!network.connected||match.phase==='finished')return;onlinePaused=false;accumulator=0;clearInput();network.pause(false);syncLook();void audio.unlock().catch(console.error);if(requestLock&&me().controller==='human')void canvas.requestPointerLock()?.catch(()=>{});return;}
   if(match.phase==='finished'){changeMap(match.map.id);}
   match.phase='playing';accumulator=0;clearInput();syncLook();void audio.unlock().catch(console.error);
   if(requestLock&&match.fighters[0]!.controller==='human')void canvas.requestPointerLock()?.catch(()=>{/* Click canvas to retry if the host denied pointer lock. */});
 }
-function menu():void{if(network.active){leaveOnline();return;}match.phase='menu';clearInput();unlockPointer();audio.pause();}
+function menu():void{hud?.showWeapons(false);if(network.active){leaveOnline();return;}match.phase='menu';clearInput();unlockPointer();audio.pause();}
 async function connectOnline(options:ConnectionOptions):Promise<void>{pause();await network.connect(options);if(disposed)return;onlinePaused=true;viewId=network.playerId;clearInput();syncLook();hud?.showConnection(false);}
 function connectionError(error:unknown):void{if(!disposed&&!(error instanceof DOMException&&error.name==='AbortError'))hud?.showConnection(true);}
-function leaveOnline():void{const map=match.map.id;network.disconnect();onlinePaused=false;match=createMatch(map,Number(query.get('seed')??20261129));match.fighters[0]!.controller=preferences.ai?'ai':'human';viewId=0;accumulator=0;clearInput();syncLook();view?.setMap(match.map);view?.setFighters(match.fighters);hud?.showConnection(false);unlockPointer();audio.pause();}
+function leaveOnline():void{hud?.showWeapons(false);const map=match.map.id;network.disconnect();onlinePaused=false;match=createMatch(map,Number(query.get('seed')??20261129));match.fighters[0]!.controller=preferences.ai?'ai':'human';viewId=0;accumulator=0;clearInput();syncLook();view?.setMap(match.map);view?.setFighters(match.fighters);hud?.showConnection(false);unlockPointer();audio.pause();}
+function closeWeapons(lock=true):void{hud?.showWeapons(false);accumulator=0;clearInput();if(lock&&gameplayInput()&&me().controller==='human')void canvas.requestPointerLock()?.catch(()=>{});}
+function toggleWeapons():void{if(hud?.weaponsOpen){closeWeapons();return;}if(!gameplayInput()||me().controller!=='human'||!me().alive)return;hud?.showWeapons(true);accumulator=0;clearInput();unlockPointer();}
+function chooseWeapon(id:WeaponId):void{if(!Object.hasOwn(WEAPONS,id)||match.phase!=='playing'||onlinePaused||!me().alive)return;closeWeapons();selected=id;}
 function openNetwork():void{pause();hud?.showConnection(true);}
 function closeNetwork():void{if(network.active)leaveOnline();else hud?.showConnection(false);}
 function control(id:number,controller:Controller):void{
@@ -95,7 +100,7 @@ function command(id:number,value:Command):void{
 function snapshot(){return {
   schemaVersion:1,ready:!disposed&&!!hud,frames,map:match.map.id,phase:match.phase,time:match.time,remaining:match.remaining,scores:[...match.scores],winner:match.winner,viewId,
   fighters:structuredClone(match.fighters),grenades:structuredClone(match.grenades),events:structuredClone(match.events),traces:structuredClone(match.traces),
-  rendering:{loadedModels:disposed?0:view?.loadedModels??0,nativeGui:!disposed&&!!hud,instances:disposed?undefined:view?.modelInstances,combat:disposed?undefined:view?.combatVisuals},audio:audio.snapshot(),input:{fullscreen:!!document.fullscreenElement,keyboardSupported:!!keyboard,keyboardLocked},muted:audio.muted,errors:[...errors],network:network.snapshot(),localPlayerId:network.active?network.playerId:0,clientPaused:onlinePaused,
+  rendering:{loadedModels:disposed?0:view?.loadedModels??0,nativeGui:!disposed&&!!hud,instances:disposed?undefined:view?.modelInstances,combat:disposed?undefined:view?.combatVisuals},audio:audio.snapshot(),input:{fullscreen:!!document.fullscreenElement,keyboardSupported:!!keyboard,keyboardLocked,weaponsOpen:!!hud?.weaponsOpen},muted:audio.muted,errors:[...errors],network:network.snapshot(),localPlayerId:network.active?network.playerId:0,clientPaused:onlinePaused,
 };}
 function dispose():void{
   if(disposed)return;disposed=true;clearInput();network.disconnect(false);life.abort();unlockPointer();disposePad();audio.dispose();view?.dispose();engine.destroy();void save.flush();
@@ -109,7 +114,22 @@ const api={snapshot,command,control,start:()=>start(false),pause,menu,map:change
   // A deterministic replay hook is deliberately limited to verification sessions.
   ...(verify?{
     freeze:()=>{engine.stop();return snapshot();},unfreeze:()=>engine.run(),
-    fixture:(kind:'target'|'wall'|'incoming'|'grenade')=>{if(network.active)throw Error('Verification fixture is offline only');audio.reset();match=createMatch('ice-arena',42);match.phase='playing';for(const p of match.fighters){p.controller='external';p.protection=100;}const p=match.fighters[0]!;p.controller='human';p.pos={x:kind==='wall'?-7:0,y:0,z:kind==='wall'?13:kind==='grenade'?12:10};p.yaw=0;p.pitch=kind==='wall'?0:kind==='grenade'?-.17:-.065;const enemy=match.fighters[5]!;enemy.pos={x:0,y:0,z:4};enemy.protection=0;enemy.armor=0;if(kind==='incoming'){p.protection=0;p.armor=0;enemy.yaw=Math.PI;enemy.pitch=-.065;}if(kind==='grenade'){p.grenades=1;match.grenades.push({id:++match.serial,owner:0,pos:{x:0,y:.11,z:6},vel:{x:0,y:0,z:0},fuse:.3});}viewId=0;accumulator=0;clearInput();syncLook();view?.setMap(match.map);view?.setFighters(match.fighters);return snapshot();},
+    fixture:(kind:'target'|'wall'|'incoming'|'grenade'|'hud'|'stairs'|'boxes')=>{
+      if(network.active)throw Error('Verification fixture is offline only');hud?.showWeapons(false);audio.reset();match=createMatch(kind==='stairs'||kind==='boxes'?'dust-route':'ice-arena',42);match.phase='playing';
+      for(const p of match.fighters){p.controller='external';p.protection=100;}
+      const p=match.fighters[0]!;p.controller='human';p.pos={x:kind==='wall'?-7:0,y:0,z:kind==='wall'?13:kind==='grenade'?12:10};p.yaw=0;p.pitch=kind==='wall'?0:kind==='grenade'?-.17:-.065;
+      const enemy=match.fighters[5]!;enemy.pos={x:0,y:0,z:4};enemy.protection=0;enemy.armor=0;
+      if(kind==='stairs'){p.pos={x:29.5,y:0,z:-2.8};p.pitch=.035;enemy.pos={x:31,y:1.8,z:-14};}
+      if(kind==='boxes'){p.pos={x:3.1,y:0,z:26};p.pitch=-.04;}
+      if(kind==='incoming'){p.protection=0;p.armor=0;enemy.yaw=Math.PI;enemy.pitch=-.065;}
+      if(kind==='grenade'){p.grenades=1;match.grenades.push({id:++match.serial,owner:0,pos:{x:0,y:.11,z:6},vel:{x:0,y:0,z:0},fuse:.3});}
+      if(kind==='hud'){
+        p.name='当前玩家';match.fighters[1]!.name='友军名称一二三四五六七八九十';match.fighters[5]!.name='敌方玩家';
+        for(const f of match.fighters){f.kills=f.id*11;f.deaths=f.id*3;}
+        match.feed=[{actor:0,victim:5,weapon:'sniper',headshot:true},{actor:6,victim:2,weapon:'rifle',headshot:false},{actor:1,victim:7,weapon:'pistol',headshot:false}].map(f=>({...f,weapon:f.weapon as WeaponId,team:match.fighters[f.actor]!.team,time:0,text:`${match.fighters[f.actor]!.name} > ${match.fighters[f.victim]!.name}`}));
+      }
+      viewId=0;accumulator=0;clearInput();syncLook();view?.setMap(match.map);view?.setFighters(match.fighters);return snapshot();
+    },
     step:(count:number)=>{if(network.active)throw Error('联机模拟由服务器推进');for(let i=0;i<Math.max(0,Math.min(18000,Math.floor(count)));i++){tick(match);dispatchCombat(match.events);}view?.sync(match,viewId);return snapshot();},
   }:{}),
 };
@@ -120,41 +140,45 @@ async function boot():Promise<void>{
   view=new ArenaView(engine);await Promise.all([view.load(life.signal),audio.load(life.signal)]);if(disposed)return;
   view.scene.world.addRuntimeIntegration({onDetach:()=>{releaseKeyboard();if(ownsFullscreen&&document.fullscreenElement===document.documentElement){ownsFullscreen=false;void document.exitFullscreen().catch(()=>{});}}});
   view.setMap(match.map);view.setFighters(match.fighters);
-  hud=new FpsHud(view,{start,ai:toggleAi,map:changeMap,sound:()=>{toggleSound();void audio.unlock().catch(console.error);},menu,network:openNetwork,closeNetwork,
+  hud=new FpsHud(view,{start,ai:toggleAi,map:changeMap,sound:()=>{toggleSound();void audio.unlock().catch(console.error);},menu,network:openNetwork,closeNetwork,weapon:chooseWeapon,weapons:toggleWeapons,
     defaults:{url:defaultServer(),room:query.get('room')??'PUBLIC',name:query.get('name')??'PLAYER'},
     fullscreen:()=>{void fullscreen();},connect:(url,room,name)=>{void connectOnline({url,room,name,map:match.map.id}).catch(connectionError);}});
+  await hud.load(life.signal);if(disposed)return;
   canvas.tabIndex=0;engine.resizeToDisplaySize();
   const resize=new ResizeObserver(()=>engine.resizeToDisplaySize());resize.observe(canvas);life.signal.addEventListener('abort',()=>resize.disconnect(),{once:true});
   const options={signal:life.signal};
   // Mouse events report each button transition, including left click while right click is held.
   canvas.addEventListener('mousedown',event=>{
     if(hud!.hit(event.clientX,event.clientY))return;
-    if(match.phase!=='playing'||(network.active&&onlinePaused)||me().controller!=='human')return;
+    if(!gameplayInput()||me().controller!=='human')return;
     canvas.focus();if(document.pointerLockElement!==canvas){void audio.unlock().catch(console.error);void canvas.requestPointerLock()?.catch(()=>{});return;}
     if(event.button===0)firing=true;if(event.button===2)aiming=true;
   },options);
   window.addEventListener('mouseup',event=>{if(event.button===0)firing=false;if(event.button===2)aiming=false;},options);
   canvas.addEventListener('contextmenu',event=>event.preventDefault(),options);
-  document.addEventListener('mousemove',event=>{if(document.pointerLockElement!==canvas||match.phase!=='playing'||me().controller!=='human')return;
+  document.addEventListener('mousemove',event=>{if(document.pointerLockElement!==canvas||!gameplayInput()||me().controller!=='human')return;
     lookYaw-=event.movementX*.002;lookPitch=Math.max(-1.4,Math.min(1.4,lookPitch-event.movementY*.002));
   },options);
-  canvas.addEventListener('wheel',event=>{if(match.phase!=='playing'||document.pointerLockElement!==canvas)return;event.preventDefault();const weapons:WeaponId[]=['rifle','pistol','sniper'];selected=weapons[(weapons.indexOf(me().weapon)+(event.deltaY>0?1:2))%3];},{signal:life.signal,passive:false});
+  canvas.addEventListener('wheel',event=>{if(!gameplayInput()||document.pointerLockElement!==canvas)return;event.preventDefault();const weapons:WeaponId[]=['rifle','pistol','sniper'];selected=weapons[(weapons.indexOf(me().weapon)+(event.deltaY>0?1:2))%3];},{signal:life.signal,passive:false});
   document.addEventListener('keydown',event=>{
     if(hud?.connectionOpen){if(event.code==='Escape')closeNetwork();return;}
     captureKey(event);
-    if(['Space','Tab','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.code))event.preventDefault();
-    keys.add(event.code);if(event.code==='Tab')tab=true;if(event.repeat)return;
-    if(event.code==='Escape'){pause();return;}if(event.code==='KeyP'){toggleAi();return;}
+    if(event.repeat)return;
+    if(event.code==='Escape'){if(hud?.weaponsOpen)closeWeapons(false);else pause();return;}
     if(event.code==='KeyM'){toggleSound();return;}
     if(event.code==='KeyF'){void fullscreen();return;}
-    if(event.code==='KeyV'&&me().controller==='ai'){viewId=(viewId+1)%match.fighters.length;return;}
     if(event.code==='Enter'&&(match.phase!=='playing'||(network.active&&onlinePaused))){start();return;}
-    if(match.phase!=='playing')return;
+    if(event.code==='KeyB'){toggleWeapons();return;}
+    if(hud?.weaponsOpen){const id=event.code==='Digit1'?'rifle':event.code==='Digit2'?'pistol':event.code==='Digit3'?'sniper':undefined;if(id)chooseWeapon(id);return;}
+    if(!gameplayInput())return;
+    keys.add(event.code);if(event.code==='Tab')tab=true;
+    if(event.code==='KeyP'){toggleAi();return;}
+    if(event.code==='KeyV'&&me().controller==='ai'){viewId=(viewId+1)%match.fighters.length;return;}
     if(event.code==='KeyR')reload=true;if(event.code==='KeyG')grenade=true;if(event.code==='Space')jump=true;
     if(event.code==='Digit1')selected='rifle';if(event.code==='Digit2')selected='pistol';if(event.code==='Digit3')selected='sniper';
   },options);
   document.addEventListener('keyup',event=>{captureKey(event);keys.delete(event.code);if(event.code==='Tab')tab=false;},options);
-  document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement===canvas)void lockKeyboard();else{releaseKeyboard();if(me().controller==='human'&&match.phase==='playing')pause();}},options);
+  document.addEventListener('pointerlockchange',()=>{const expected=pointerReleaseExpected;pointerReleaseExpected=false;if(document.pointerLockElement===canvas)void lockKeyboard();else{releaseKeyboard();if(!expected&&!hud?.weaponsOpen&&me().controller==='human'&&match.phase==='playing')pause();}},options);
   document.addEventListener('fullscreenchange',()=>{if(document.fullscreenElement)void lockKeyboard();else{ownsFullscreen=false;releaseKeyboard();}},options);
   window.addEventListener('blur',()=>{releaseKeyboard();clearInput();if(me().controller==='human')pause();},options);
   document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();engine.stop();}else engine.run();},options);
@@ -163,15 +187,16 @@ async function boot():Promise<void>{
   engine.on('update',event=>{
     const dt=Math.min(.1,Math.max(0,event.detail.delta/1000));accumulator+=match.phase==='playing'&&(!network.active||!onlinePaused)?dt:0;
     const pad=gamepadFrame();
-    if(match.phase==='playing'&&pad?.pressed.has('b9'))pause();
-    if(match.phase==='playing'&&me().controller==='human'&&pad){
+    if(hud!.weaponsOpen&&!me().alive)closeWeapons(false);
+    if(gameplayInput()&&pad?.pressed.has('b9'))pause();
+    if(gameplayInput()&&me().controller==='human'&&pad){
       if(pad.pressed.has('b2'))reload=true;if(pad.pressed.has('b4'))grenade=true;if(pad.pressed.has('b0'))jump=true;
       if(pad.pressed.has('b3')){const ids:WeaponId[]=['rifle','pistol','sniper'];selected=ids[(ids.indexOf(me().weapon)+1)%3];}
     }
     while(accumulator>=STEP){
       const inputs=new Map<number,Command>();
       if(['menu','paused','finished'].includes(match.phase)){accumulator=0;break;}
-      if(me().controller==='human'){
+      if(me().controller==='human'&&gameplayInput()){
         lookYaw-=(pad?.values.rx??0)*STEP*2.5;lookPitch=Math.max(-1.4,Math.min(1.4,lookPitch-(pad?.values.ry??0)*STEP*2.1));
         inputs.set(network.active?network.playerId:0,{forward:Number(keys.has('KeyW')||keys.has('ArrowUp'))-Number(keys.has('KeyS')||keys.has('ArrowDown'))-(pad?.values.y??0),strafe:Number(keys.has('KeyD')||keys.has('ArrowRight'))-Number(keys.has('KeyA')||keys.has('ArrowLeft'))+(pad?.values.x??0),yaw:lookYaw,pitch:lookPitch,fire:firing||!!pad?.held.has('b7'),reload,grenade,jump,aim:aiming||!!pad?.held.has('b6'),crouch:keys.has('ControlLeft')||keys.has('ControlRight')||keys.has('KeyC')||!!pad?.held.has('b1'),sprint:keys.has('ShiftLeft')||keys.has('ShiftRight')||!!pad?.held.has('b10'),...(selected?{weapon:selected}:{})});
       }

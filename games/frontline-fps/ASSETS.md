@@ -4,17 +4,28 @@
 
 ## 已集成模型
 
-[Kenney Blaster Kit](https://kenney.nl/assets/blaster-kit) 页面标明 CC0，2.1 版增加了箱子、消音器、投掷物和烟雾。下载包中的 `License.txt` 也明确允许个人、教育和商业使用。我们直接保留该许可；无需账号或付费购买，游戏运行时从本地加载。
+当前人物与枪械均采用可免费用于游戏的 CC0 资源，运行时从本地加载。角色采用正常人体比例的低多边形 SWAT，枪械采用真实枪型和钢材、胡桃木 PBR 材质；这套免费人物属于简化战术风格，不是 CS2 级别的扫描写实人物。
 
 | 本地文件 | 包内原文件 | 用途 |
 | --- | --- | --- |
-| `assets/models/rifle.glb` | `blaster-a.glb` | 第一人称步枪和角色持枪 |
-| `assets/models/pistol.glb` | `blaster-b.glb` | 第一人称手枪 |
-| `assets/models/sniper.glb` | `blaster-e.glb` | 第一人称狙击枪 |
+| `assets/models/soldier.glb` | Quaternius `Swat.glb` | 双方 SWAT、独立骨骼、持枪与行走/蹲伏动画 |
+| `assets/models/rifle.glb` | Tabasco `ak47.blend` | AK-47 第一人称和角色持枪 |
+| `assets/models/pistol.glb` | Tabasco `m1911.blend` | M1911 手枪 |
+| `assets/models/sniper.glb` | Tabasco `dragunov.blend` | SVD 狙击枪 |
 | `assets/models/grenade.glb` | `grenade-a.glb` | 投掷物 |
-| `assets/models/Textures/colormap.png` | `Textures/colormap.png` | 四个模型共用的外部颜色纹理 |
+| `assets/models/Textures/colormap.png` | `Textures/colormap.png` | 手雷使用的外部颜色纹理 |
 
-文件仅重命名，没有修改 GLB 二进制内容。运行时执行旋转、缩放和实例复制。完整校验信息在 `assets/provenance.json`。角色、场景几何、材质配色和合成音效为本项目原创。
+[Quaternius Ultimate Modular Men](https://quaternius.com/packs/ultimatemodularcharacters.html) 的原作者页面明确列出 CC0，支持个人和商业项目。当前使用其公开 [GLB 转换](https://github.com/trebeljahr/quaternius-showcase/tree/main/public/glb/modular_men)，以 Git blob 哈希固定源文件。转换版保留骨骼和四组蒙皮网格，未包含原包动画；`scripts/prepare-frontline-character.mjs` 为游戏生成持枪姿势、Idle、Walk、Crouch、CrouchWalk，以及蓝色/沙色阵营服装。每个角色独立加载蒙皮状态，通过引擎 glTF 动画 API 更新 GPU 骨骼矩阵。
+
+[Tabasco / Various Small Arms](https://opengameart.org/node/3609) 包含 AK-47、M4、SVD、G3、L85、Mosin 和 M1911。作者于 2023-12-15 将模型公开为公有领域，页面明确列出 CC0。原文件没有 UV 贴图；`scripts/prepare-frontline-models.py` 从旧版 BLEND 提取刚体网格、转换单位和朝向，生成分裂法线与钢材/胡桃木 PBR 材质，并测量枪口位置。原始源文件哈希和运行时 GLB 哈希都记录在 `assets/provenance.json`。
+
+[Kenney Blaster Kit](https://kenney.nl/assets/blaster-kit) 仍提供手雷与共用色图，原包 CC0 许可保留为 `LICENSE-Kenney.txt`。人物、枪械的来源与许可汇总在 `LICENSE-Models.txt`。场景几何与合成音效为本项目原创。
+
+另调查了 [erik90mx / Low Poly Modern Soldier](https://blendswap.com/blend/2619)，原作者同样标注 CC0；公开旧版 BLEND 存在缺失纹理和旧骨骼兼容问题，未作为运行时角色使用。没有导入 CS/Valve 游戏中提取的人物或枪械。
+
+## HUD 贴图
+
+`assets/ui/hud-icons.png` 使用内置 `image_gen` 生成，是医疗十字与护甲盾牌的透明 RGBA 图集。原图保留透明通道，运行时通过原生 `GuiImage` 的 UV 区域取样并着色。完整提示词、尺寸、文件大小、SHA256 和取样范围记录在 `assets/ui/provenance.json`，不依赖外部图片服务。
 
 ## de_dust2
 

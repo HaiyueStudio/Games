@@ -3,12 +3,12 @@ import { MAPS, type MapId } from '../maps/maps';
 
 export const PROTOCOL_VERSION=1, SNAPSHOT_HZ=20, INPUT_TTL_MS=250, RECONNECT_GRACE_MS=30000;
 export type JoinRequest={type:'join';version:1;room:string;name:string;map:MapId;token?:string};
-export type ClientMessage=JoinRequest|{type:'input';seq:number;command:Command}|{type:'control';ai:boolean}|{type:'release'}|{type:'leave'}|{type:'ping';time:number};
+export type ClientMessage=JoinRequest|{type:'input';seq:number;command:Command}|{type:'control';ai:boolean}|{type:'pause';paused:boolean}|{type:'release'}|{type:'leave'}|{type:'ping';time:number};
 export type WireFighter={
   id:number;n:string;t:0|1;c:'ai'|'external';p:[number,number,number];v:number;a:[number,number];h:[number,number];w:keyof typeof WEAPONS;
   m:[number,number,number,number,number,number];k:[number,number];s:[number,number,number,number,number,number,number,number,number,number];f:number;
 };
-export type StateFrame={type:'state';version:1;room:string;epoch:number;tick:number;ack:number;map:MapId;time:number;remaining:number;phase:'playing'|'finished';scores:[number,number];winner:Match['winner'];players:number;goal:number;fighters:WireFighter[];grenades:Grenade[];traces:Trace[];blasts:Blast[];feed:Match['feed'];events:{id:number;event:CombatEvent}[];nextRoundIn:number};
+export type StateFrame={type:'state';version:1;room:string;epoch:number;tick:number;ack:number;map:MapId;time:number;remaining:number;phase:'playing'|'finished';paused?:boolean;scores:[number,number];winner:Match['winner'];players:number;goal:number;fighters:WireFighter[];grenades:Grenade[];traces:Trace[];blasts:Blast[];feed:Match['feed'];events:{id:number;event:CombatEvent}[];nextRoundIn:number};
 export type ServerMessage=StateFrame|{type:'welcome';version:1;room:string;playerId:number;token:string;tickHz:60;snapshotHz:20}|{type:'error';code:string;message:string}|{type:'pong';time:number}|{type:'shutdown';message:string};
 export class ProtocolError extends Error { readonly code:string;constructor(code:string,message:string){super(message);this.name='ProtocolError';this.code=code;} }
 export const record=(v:unknown):v is Record<string,unknown>=>typeof v==='object'&&v!==null&&!Array.isArray(v);
@@ -48,6 +48,7 @@ export function parseClientMessage(value:unknown):ClientMessage {
     return {type:'input',seq:Number(value.seq),command:parseCommand(value.command)};
   }
   if(value.type==='control'&&typeof value.ai==='boolean')return {type:'control',ai:value.ai};
+  if(value.type==='pause'&&typeof value.paused==='boolean')return {type:'pause',paused:value.paused};
   if(value.type==='release')return {type:'release'};
   if(value.type==='leave')return {type:'leave'};
   if(value.type==='ping'&&finite(value.time))return {type:'ping',time:value.time};
@@ -67,6 +68,7 @@ export function decodeFighter(w:WireFighter,p:Fighter):void {
 function numbers(value:unknown,length:number):value is number[]{return Array.isArray(value)&&value.length===length&&value.every(finite);}
 export function isStateFrame(value:unknown):value is StateFrame {
   if(!record(value)||value.type!=='state'||value.version!==1||!Object.hasOwn(MAPS,String(value.map))||!['playing','finished'].includes(String(value.phase)))return false;
+  if(value.paused!==undefined&&typeof value.paused!=='boolean')return false;
   if(!['epoch','tick','ack','time','remaining','goal','players','nextRoundIn'].every(k=>finite(value[k]))||!numbers(value.scores,2)||!Array.isArray(value.fighters)||value.fighters.length!==10)return false;
   if(!value.fighters.every((p:unknown,i:number)=>record(p)&&p.id===i&&typeof p.n==='string'&&p.n.length<=32&&(p.t===0||p.t===1)&&['ai','external'].includes(String(p.c))&&Object.hasOwn(WEAPONS,String(p.w))&&finite(p.v)&&finite(p.f)&&numbers(p.p,3)&&numbers(p.a,2)&&numbers(p.h,2)&&numbers(p.m,6)&&numbers(p.k,2)&&numbers(p.s,10)))return false;
   return ['grenades','traces','blasts','feed','events'].every(k=>Array.isArray(value[k])&&(value[k] as unknown[]).length<=128);

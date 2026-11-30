@@ -1,29 +1,37 @@
-import { GuiButton, GuiElement, GuiInput, GuiLabel, type GuiRect } from '@haiyue/engine/gui';
+import { GuiButton, GuiElement, GuiImage, GuiInput, GuiLabel, type GuiRect } from '@haiyue/engine/gui';
+import type { AssetHandle } from '@haiyue/engine/assets';
 import { GameHud } from '../../shared/ui/GameHud';
-import { areaName, type MapId } from '../maps/maps';
-import { WEAPONS, type Match } from '../rules/model';
+import type { MapId } from '../maps/maps';
+import { WEAPONS, type Match, type WeaponId } from '../rules/model';
 import type { ArenaView } from '../rendering/ArenaView';
 import type { ConnectionStatus } from '../network/NetworkClient';
 import { crosshairRects } from '../rendering/combatVisuals';
 import { SniperScope } from './SniperScope';
+import { HUD_COLORS, SCORE_COLUMNS, fighterColor, scoreRows, shortName } from './presentation';
 
 const CHARS='前线交锋沙城冰域地图路线风格原创简化四掩体布局竞技场切换开始对战继续重新双方五人团队率先击杀获胜分钟装弹手雷步枪手枪狙击生命护甲弹匣备弹自动观战控制玩家接管暂停返回菜单结算获胜平局阵亡重生出生点中门洞区大道中央交战连接通道已就绪鼠标锁定点击画面进入游戏按键移动跳跃蹲伏疾跑瞄准换枪释放全局指令就位状态友军敌军击杀死亡时间队伍所有机器人支持音效开关开关操作帮助原生引擎按住队伍记分板静音视角房间本机与总分加载多智能体多人联机服务器地址昵称连接创建或加入断开取消仅此客户端停止输入其他玩家对战继续等待下一局错误超时正在首次唤醒可能需要一分钟重连中失败有效请输入此已另一新版本一致战场状态网络无效结束检查后重试';
 type Rect = (w:number,h:number)=>GuiRect;
+type FeedRow={background:GuiElement;killer:GuiLabel;weapon:GuiLabel;victim:GuiLabel;legacy:GuiLabel};
+type ScoreRow={background:GuiElement;cells:GuiLabel[];id:number};
+const UI_CHARS='武器选择已装备自动步枪轻便手枪精确狙击枪发射速伤害返回游戏目标敌方我方阵营控制玩家单人冻结整场对局多人房间暂停只停止自己的角色其他玩家继续…›';
 const ONLINE_CHARS='全屏锁键退出键盘输入相同房间码即可一起对战联机暂停仅停止自己的输入，其他玩家继续对战请输入有效的服务器地址页面需要使用连接超时请检查后重试连接已结束正在首次唤醒可能需要一分钟客户端与服务器版本不一致无效战场状态联机协议错误此玩家已在另一连接中重新加入中断重连等待下一局创建或加入房间取消断开昵称网络地图由房间决定只能控制自己的联机角色模拟由服务器推进';
 export class FpsHud {
   readonly hud:GameHud;
   private menu:GuiElement[]=[];
   private scoreboard:GuiElement[]=[];
-  private header:GuiLabel;
-  private location:GuiLabel;
+  private teamLabels:GuiLabel[]=[];
+  private teamScores:GuiLabel[]=[];
   private clock:GuiLabel;
+  private goal:GuiLabel;
   private hp:GuiLabel;
+  private armor:GuiLabel;
+  private icons:GuiImage[]=[];
+  private iconTexture:AssetHandle<GPUTexture>|null=null;private detached=false;
   private ammo:GuiLabel;
   private weapon:GuiLabel;
   private utility:GuiLabel;
   private state:GuiLabel;
-  private feed:GuiLabel[]=[];
-  private slots:GuiLabel[]=[];
+  private feed:FeedRow[]=[];
   private cross:GuiElement[]=[];
   private scope:SniperScope;
   private damage:GuiElement;
@@ -32,7 +40,12 @@ export class FpsHud {
   private start:GuiButton;
   private ai:GuiButton;
   private mapButtons:GuiButton[]=[];
-  private rows:GuiLabel[]=[];
+  private rows:ScoreRow[]=[];
+  private scoreHeaders:GuiLabel[]=[];
+  private weaponNodes:GuiElement[]=[];
+  private weaponButtons:GuiButton[]=[];
+  private weaponStates:GuiLabel[]=[];
+  weaponsOpen=false;
   private radar:GuiElement;
   private radarBlocks:GuiElement[]=[];
   private blips:GuiElement[]=[];
@@ -45,27 +58,34 @@ export class FpsHud {
   private closeButton:GuiButton;private fullscreen:GuiButton;
   private url:GuiInput;private room:GuiInput;private name:GuiInput;
   connectionOpen=false;
-  constructor(readonly view:ArenaView,callbacks:{start():void; map(id:MapId):void; ai():void; sound():void; menu():void; network():void; fullscreen():void; connect(url:string,room:string,name:string):void; closeNetwork():void; defaults:{url:string;room:string;name:string}}){
-    this.hud=new GameHud(view.engine,view.scene,CHARS+ONLINE_CHARS,1280,800,'load',false,{textInputHost:'browser'});
-    this.hud.root.theme.colors.primary='#c58a45';this.hud.root.theme.fontSize=15;
+  constructor(readonly view:ArenaView,callbacks:{start():void; map(id:MapId):void; ai():void; sound():void; menu():void; network():void; fullscreen():void; weapon(id:WeaponId):void; weapons():void; connect(url:string,room:string,name:string):void; closeNetwork():void; defaults:{url:string;room:string;name:string}}){
+    this.hud=new GameHud(view.engine,view.scene,CHARS+ONLINE_CHARS+UI_CHARS,1280,800,'load',false,{textInputHost:'browser'});
+    this.hud.root.theme.colors.primary='#4d9eaf';this.hud.root.theme.fontSize=15;
     this.scope=new SniperScope(this.hud.root);
-    this.pin(new GuiElement({pointerFilter:'ignore',style:{backgroundColor:'rgba(10,20,26,.9)',borderColor:'#50636b'}}),(w)=>({x:w/2-175,y:18,width:350,height:62}));
-    this.header=this.label('ALPHA   00       00   BRAVO',(w)=>({x:w/2-170,y:22,width:340,height:25}),17,'#e7c394','center');
-    this.clock=this.label('05:00  /  40 KILLS',(w)=>({x:w/2-170,y:48,width:340,height:22}),12,'#c4d3d7','center');
-    this.label('H A I Y U E  /  FRONTLINE',()=>({x:24,y:18,width:250,height:22}),12,'#f4e8d2');
-    this.location=this.label('',()=>({x:24,y:42,width:270,height:25}),16,'#e8dcc3');
-    this.radar=this.pin(new GuiElement({pointerFilter:'ignore',style:{backgroundColor:'rgba(9,21,27,.86)',borderColor:'#697776'}}),()=>({x:24,y:82,width:160,height:160}));
-    this.label('N',()=>({x:95,y:84,width:20,height:15}),10,'#e5c290','center');
-    this.localTag=this.label('LOCAL  /  5 vs 5',(w)=>({x:w-290,y:24,width:265,height:22}),13,'#b4cdd1','right');
-    for(let i=0;i<5;i++)this.feed.push(this.label('',(w)=>({x:w-410,y:65+i*25,width:385,height:23}),12,'#e1dcd1','right','rgba(11,23,29,.65)'));
-    this.hp=this.label('',(_w,h)=>({x:24,y:h-99,width:255,height:40}),24,'#c8f2eb','left','rgba(9,22,29,.86)');
-    this.label('HEALTH              ARMOR',(_w,h)=>({x:30,y:h-57,width:250,height:18}),10,'#829b9d');
+    this.pin(new GuiElement({pointerFilter:'ignore',style:{backgroundColor:'rgba(8,20,29,.76)',borderColor:'#3e596b',radius:4}}),(w)=>({x:w/2-163,y:12,width:326,height:62}));
+    for(let i=0;i<2;i++){
+      this.teamLabels.push(this.label(i?'BRAVO':'ALPHA',(w)=>({x:w/2+(i?75:-145),y:16,width:70,height:20}),10,HUD_COLORS.ally,'center'));
+      this.teamScores.push(this.label('00',(w)=>({x:w/2+(i?75:-145),y:33,width:70,height:31}),23,HUD_COLORS.ally,'center'));
+    }
+    this.clock=this.label('05:00',(w)=>({x:w/2-60,y:18,width:120,height:29}),18,'#e4edf2','center');
+    this.goal=this.label('40 KILLS',(w)=>({x:w/2-60,y:47,width:120,height:18}),9,'#91a7b5','center');
+    this.radar=this.pin(new GuiElement({id:'minimap',pointerFilter:'ignore',style:{backgroundColor:'rgba(8,21,30,.78)',borderColor:'#668a9b',radius:3}}),()=>({x:12,y:12,width:160,height:160}));
+    this.localTag=this.label('LOCAL  /  5 vs 5',(w)=>({x:w-285,y:12,width:270,height:20}),10,'#9bb4c4','right');
+    for(let i=0;i<5;i++){
+      const y=42+i*22;
+      this.feed.push({background:this.pin(new GuiElement({pointerFilter:'ignore',style:{backgroundColor:'rgba(6,17,25,.24)',borderColor:'transparent',radius:2}}),w=>({x:w-366,y,width:350,height:20})),
+        killer:this.label('',w=>({x:w-358,y,width:112,height:20}),10,HUD_COLORS.neutral,'right'),weapon:this.label('',w=>({x:w-240,y,width:98,height:20}),9,'#a8bdc9','center'),victim:this.label('',w=>({x:w-135,y,width:112,height:20}),10,HUD_COLORS.neutral),legacy:this.label('',w=>({x:w-358,y,width:330,height:20}),10,HUD_COLORS.neutral,'right')});
+    }
+    for(let i=0;i<2;i++){
+      this.pin(new GuiElement({pointerFilter:'ignore',style:{backgroundColor:'rgba(8,22,31,.74)',borderColor:'#3c5866',radius:4}}),(_w,h)=>({x:18+i*136,y:h-84,width:128,height:56}));
+      this.icons.push(this.pin(new GuiImage({id:i?'armor-icon':'health-icon',pointerFilter:'ignore',uv:i?[.54,.08,.42,.84]:[.04,.08,.42,.84],tint:i?HUD_COLORS.ally:HUD_COLORS.self,style:{backgroundColor:'transparent',borderColor:'transparent'}}),(_w,h)=>({x:26+i*136,y:h-74,width:36,height:36})));
+    }
+    this.hp=this.label('',(_w,h)=>({x:65,y:h-80,width:72,height:44}),28,'#e0f8e9');
+    this.armor=this.label('',(_w,h)=>({x:201,y:h-80,width:72,height:44}),28,'#dceeff');
     this.ammo=this.label('',(w,h)=>({x:w-260,y:h-111,width:230,height:46}),32,'#fff0d2','right');
     this.weapon=this.label('',(w,h)=>({x:w-260,y:h-140,width:230,height:24}),15,'#e7bd81','right');
-    this.utility=this.label('',(w,h)=>({x:w-340,y:h-59,width:310,height:20}),12,'#acbdc3','right');
+    this.utility=this.label('',(w,h)=>({x:w-340,y:h-59,width:310,height:20}),10,'#acbdc3','right');
     this.state=this.label('',(w,h)=>({x:w/2-270,y:h*.62,width:540,height:34}),17,'#ffe1ae','center','rgba(10,22,27,.78)');
-    this.label('WASD 移动 / Ctrl/C 蹲伏 / R 装弹 / G 手雷 / 1-3 换枪 / F 全屏 / TAB 记分板',(w,h)=>({x:w/2-370,y:h-29,width:740,height:18}),11,'#c3c9bf','center');
-    for(let i=0;i<3;i++)this.slots.push(this.label(`${i+1}  ${['AR-47','P-12','SR-08'][i]}`,(w,h)=>({x:w/2-165+i*114,y:h-66,width:106,height:25}),12,'#ddd3bc','center','rgba(14,27,33,.75)'));
     for(let i=0;i<4;i++)this.cross.push(this.pin(new GuiElement({id:`crosshair-${i}`,pointerFilter:'ignore',style:{backgroundColor:'#d7f6e7'}}),(w,h)=>crosshairRects(w,h)[i]!));
     this.damage=this.pin(new GuiElement({pointerFilter:'ignore',style:{backgroundColor:'rgba(173,42,24,.20)'}}),(w,h)=>({x:0,y:0,width:w,height:h}));
     this.menu.push(this.pin(new GuiElement({pointerFilter:'ignore',style:{backgroundColor:'rgba(5,13,19,.62)'}}),(w,h)=>({x:0,y:0,width:w,height:h})));
@@ -81,12 +101,29 @@ export class FpsHud {
     this.fullscreen=this.button('全屏锁键 / F',(w,h)=>({x:w/2+138,y:h/2+34,width:130,height:36}),callbacks.fullscreen);this.menu.push(this.fullscreen);
     this.start=this.button('开始对战',(w,h)=>({x:w/2-268,y:h/2+88,width:536,height:48}),callbacks.start,true);this.menu.push(this.start);
     this.menu.push(this.button('多人联机',(w,h)=>({x:w/2-268,y:h/2+148,width:536,height:36}),callbacks.network));
-    this.menu.push(this.label('鼠标瞄准 / 左键射击 / 右键开镜 / Space 跳跃 / Ctrl 蹲伏',(w,h)=>({x:w/2-280,y:h/2+200,width:560,height:20}),12,'#94a5aa','center'));
+    this.menu.push(this.label('左键射击 / 右键开镜 / B 武器 / Space 跳跃 / Ctrl 蹲伏',(w,h)=>({x:w/2-280,y:h/2+200,width:560,height:20}),12,'#94a5aa','center'));
     this.menu.push(this.label('率先 40 击杀或 5 分钟结算 · 阵亡 3 秒后重生',(w,h)=>({x:w/2-280,y:h/2+226,width:560,height:20}),12,'#94a5aa','center'));
-    this.scoreboard.push(this.panel((w,h)=>({x:w/2-325,y:h/2-210,width:650,height:420})));
-    this.scoreboard.push(this.label('队伍记分板  /  KILLS       DEATHS',(w,h)=>({x:w/2-290,y:h/2-190,width:580,height:35}),19,'#f3d6aa'));
-    for(let i=0;i<10;i++){const row=this.label('',(w,h)=>({x:w/2-290,y:h/2-142+i*31,width:580,height:29}),15,i<5?'#9ee0df':'#efc18c');this.rows.push(row);this.scoreboard.push(row);}
-    this.scoreboard.push(this.button('返回菜单',(w,h)=>({x:w/2-100,y:h/2+178,width:200,height:30}),callbacks.menu));
+    this.scoreboard.push(this.panel((w,h)=>({x:w/2-350,y:h/2-226,width:700,height:470})));
+    this.scoreboard.push(this.label('队伍记分板',(w,h)=>({x:w/2-324,y:h/2-207,width:648,height:32}),20,'#e2eef3'));
+    for(const column of SCORE_COLUMNS){const node=this.label(column.title,(w,h)=>({x:w/2+column.x,y:h/2-164,width:column.width,height:24}),11,'#88a6b8',column.key==='name'?'left':'center');this.scoreHeaders.push(node);this.scoreboard.push(node);}
+    for(let i=0;i<10;i++){
+      const background=this.pin(new GuiElement({pointerFilter:'ignore',style:{backgroundColor:'rgba(103,153,184,.04)',borderColor:'transparent',radius:2}}),(w,h)=>({x:w/2-326,y:h/2-128+i*31,width:652,height:29}));
+      const cells=SCORE_COLUMNS.map(column=>this.label('',(w,h)=>({x:w/2+column.x,y:h/2-128+i*31,width:column.width,height:29}),14,HUD_COLORS.neutral,column.key==='name'?'left':'center'));
+      this.rows.push({background,cells,id:-1});this.scoreboard.push(background,...cells);
+    }
+    this.scoreboard.push(this.button('返回菜单',(w,h)=>({x:w/2-100,y:h/2+200,width:200,height:30}),callbacks.menu));
+    this.weaponNodes.push(this.pin(new GuiElement({pointerFilter:'ignore',style:{backgroundColor:'rgba(3,12,19,.48)'}}),(w,h)=>({x:0,y:0,width:w,height:h})));
+    this.weaponNodes.push(this.panel((w,h)=>({x:w/2-280,y:h/2-205,width:560,height:410})));
+    this.weaponNodes.push(this.label('武器选择',(w,h)=>({x:w/2-252,y:h/2-182,width:504,height:40}),26,'#e1f3f5'));
+    this.weaponNodes.push(this.label('1 / 2 / 3  直接切换     B / Esc  返回游戏',(w,h)=>({x:w/2-252,y:h/2-140,width:504,height:22}),11,'#89a9bb'));
+    (['rifle','pistol','sniper'] as WeaponId[]).forEach((id,i)=>{
+      const gun=WEAPONS[id],kind=['自动步枪','轻便手枪','精确狙击枪'][i]!;
+      const button=this.button('',(w,h)=>({x:w/2-252,y:h/2-106+i*78,width:504,height:68}),()=>callbacks.weapon(id),false,`weapon-pick-${id}`);this.weaponButtons.push(button);this.weaponNodes.push(button);
+      this.weaponNodes.push(this.label(gun.title,(w,h)=>({x:w/2-232,y:h/2-101+i*78,width:270,height:32}),19,'#e6f1f5'));
+      this.weaponNodes.push(this.label(`${kind}   /   ${gun.magazine} 发   /   ${gun.damage} 伤害`,(w,h)=>({x:w/2-232,y:h/2-68+i*78,width:370,height:22}),11,'#91aaba'));
+      const state=this.label('',(w,h)=>({x:w/2+132,y:h/2-97+i*78,width:104,height:25}),11,HUD_COLORS.self,'right');this.weaponStates.push(state);this.weaponNodes.push(state);
+    });
+    this.weaponNodes.push(this.button('返回游戏 / B',(w,h)=>({x:w/2-100,y:h/2+153,width:200,height:32}),callbacks.weapons));
     this.connectionNodes.push(this.pin(new GuiElement({pointerFilter:'ignore',style:{backgroundColor:'rgba(5,13,19,.85)'}}),(w,h)=>({x:0,y:0,width:w,height:h})));
     this.connectionNodes.push(this.panel((w,h)=>({x:w/2-320,y:h/2-225,width:640,height:450})));
     this.connectionNodes.push(this.label('多人联机',(w,h)=>({x:w/2-280,y:h/2-203,width:560,height:40}),28,'#f4d5a2'));
@@ -101,19 +138,21 @@ export class FpsHud {
     this.connectButton=this.button('创建或加入房间',(w,h)=>({x:w/2-280,y:h/2+64,width:560,height:43}),connect,true);
     this.closeButton=this.button('取消',(w,h)=>({x:w/2-100,y:h/2+125,width:200,height:33}),callbacks.closeNetwork);
     this.connectionNodes.push(this.url,this.room,this.name,this.connectionText,this.connectButton,this.closeButton);
-    this.connectionNodes.push(this.label('联机暂停仅停止自己的输入，其他玩家继续对战',(w,h)=>({x:w/2-280,y:h/2+180,width:560,height:20}),12,'#96aeb5','center'));
+    this.connectionNodes.push(this.label('单人房间暂停整场对局，多人房间只停止自己的控制',(w,h)=>({x:w/2-280,y:h/2+180,width:560,height:20}),12,'#96aeb5','center'));
+    view.scene.world.addRuntimeIntegration({onDetach:()=>{this.detached=true;for(const icon of this.icons)icon.setSource(null);this.iconTexture?.release();this.iconTexture=null;}});
   }
+  async load(signal:AbortSignal):Promise<void>{const handle=await this.view.engine.assetManager!.loadTexture(new URL('./assets/ui/hud-icons.png',location.href).href,{signal,label:'Frontline generated HUD icons'});if(this.detached||signal.aborted){handle.release();return;}this.iconTexture=handle;for(const icon of this.icons)icon.setSource({get texture(){return handle.value;}});}
   private pin<T extends GuiElement>(node:T,rect:Rect):T {
     node.layout=parent=>{const s=Math.max(.55,Math.min(parent.width/1000,parent.height/680));this.rootScale=s;const r=rect(parent.width/s,parent.height/s);node.rect={x:parent.x+r.x*s,y:parent.y+r.y*s,width:r.width*s,height:r.height*s};for(const child of node.children)child.layout(node.rect);};
     return this.hud.root.add(node);
   }
-  private panel(rect:Rect):GuiElement{return this.pin(new GuiElement({pointerFilter:'ignore',style:{backgroundColor:'rgba(13,25,33,.97)',borderColor:'#627476',radius:5}}),rect);}
+  private panel(rect:Rect):GuiElement{return this.pin(new GuiElement({pointerFilter:'ignore',style:{backgroundColor:'rgba(9,20,31,.96)',borderColor:'#4b6c83',radius:6}}),rect);}
   private label(text:string,rect:Rect,size:number,tint:string,align:'left'|'right'|'center'='left',background='transparent'):GuiLabel {
     const node=this.pin(new GuiLabel({text,pointerFilter:'ignore',fontSize:size,textAlign:align,style:{color:tint,backgroundColor:background,padding:4}}),rect);
     const layout=node.layout.bind(node);node.layout=p=>{layout(p);node.setFontSize(size*this.rootScale);};return node;
   }
-  private button(text:string,rect:Rect,onClick:()=>void,primary=false):GuiButton {
-    return this.pin(new GuiButton({text,onClick,style:{backgroundColor:primary?'#ba8240':'#293e49',color:primary?'#fff6e4':'#d1e1e2',borderColor:primary?'#dfb77e':'#4b626b',radius:3,padding:4}}),rect);
+  private button(text:string,rect:Rect,onClick:()=>void,primary=false,id?:string):GuiButton {
+    return this.pin(new GuiButton({text,onClick,...(id?{id}:{}),style:{backgroundColor:primary?'#23796e':'#1b2f3f',color:primary?'#edfff8':'#d1e1e2',borderColor:primary?'#70c4ad':'#405c72',radius:3,padding:4}}),rect);
   }
   private rebuildRadar(m:Match):void {
     for(const node of [...this.radarBlocks,...this.blips])this.radar.remove(node);this.radarBlocks=[];this.blips=[];this.radarMap=m.map.id;
@@ -125,10 +164,11 @@ export class FpsHud {
   }
   sync(m:Match,viewId:number,locked:boolean,tab:boolean,muted:boolean,online?:ConnectionStatus,paused=false):void {
     const p=m.fighters[viewId]??m.fighters[0]!,own=m.fighters[online?.active?online.playerId:0]!,menu=m.phase!=='playing'||paused||!!(online?.active&&!online.connected);
-    for(const n of this.menu)n.setVisible(menu&&!this.connectionOpen);for(const n of this.scoreboard)n.setVisible(tab&&!menu&&!this.connectionOpen);for(const n of this.connectionNodes)n.setVisible(this.connectionOpen);
+    const active=!menu&&!this.connectionOpen&&!this.weaponsOpen;
+    for(const n of this.menu)n.setVisible(menu&&!this.connectionOpen);for(const n of this.scoreboard)n.setVisible(tab&&active);for(const n of this.connectionNodes)n.setVisible(this.connectionOpen);for(const n of this.weaponNodes)n.setVisible(this.weaponsOpen&&!menu&&!this.connectionOpen&&p.alive);
     this.localTag.setText(online?.active?`${online.room}  /  ${online.players} ONLINE  /  ${online.ping}ms`:'LOCAL  /  5 vs 5');
     this.menuTitle.setText(m.phase==='finished'?'对战结算':m.phase==='paused'||paused?'已暂停':'前线交锋');
-    this.menuInfo.setText(m.phase==='finished'?`ALPHA ${m.scores[0]} : ${m.scores[1]} BRAVO  /  ${m.winner==='draw'?'平局':m.winner===0?'ALPHA 获胜':'BRAVO 获胜'}`:m.map.subtitle);
+    this.menuInfo.setText(m.phase==='finished'?`ALPHA ${m.scores[0]} : ${m.scores[1]} BRAVO  /  ${m.winner==='draw'?'平局':m.winner===0?'ALPHA 获胜':'BRAVO 获胜'}`:online?.active&&paused?(online.players===1?'单人房间 · 整场对局已暂停':'多人房间 · 只停止自己的角色，其他玩家继续对战'):m.map.subtitle);
     this.start.setText(online?.active&&m.phase==='finished'?`等待下一局 ${Math.ceil(online.nextRoundIn)}s`:m.phase==='paused'||paused?'继续对战':m.phase==='finished'?'重新对战':'开始对战');
     this.start.setDisabled(!!online?.active&&(!online.connected||m.phase==='finished'));
     this.ai.setText(own.controller==='ai'?'AI 控制 / P 玩家接管':'玩家控制 / P AI 接管');
@@ -136,24 +176,41 @@ export class FpsHud {
     this.mapButtons.forEach((b,i)=>{b.setDisabled(!!online?.active);b.style.borderColor=m.map.id===(i===0?'dust-route':'ice-arena')?'#deb978':'#4b626b';});
     const connecting=online?.state==='connecting'||online?.state==='reconnecting';this.connectButton.setDisabled(connecting);this.closeButton.setText(online?.active?'断开连接':'取消');
     this.connectionText.setText(online?.active?online.message:'输入相同房间码即可一起对战');
-    this.header.setText(`ALPHA   ${String(m.scores[0]).padStart(2,'0')}          ${String(m.scores[1]).padStart(2,'0')}   BRAVO`);
-    this.clock.setText(`${Math.floor(m.remaining/60).toString().padStart(2,'0')}:${Math.floor(m.remaining%60).toString().padStart(2,'0')}   /   ${m.goal} KILLS`);
-    this.location.setText(areaName(m.map,p.pos));this.hp.setText(`${Math.ceil(p.hp)}     /     ${Math.ceil(p.armor)}`);
+    this.teamScores.forEach((n,i)=>{n.setText(String(m.scores[i]).padStart(2,'0'));n.style.color=i===own.team?HUD_COLORS.ally:HUD_COLORS.enemy;this.teamLabels[i]!.style.color=n.style.color;});
+    this.clock.setText(`${Math.floor(m.remaining/60).toString().padStart(2,'0')}:${Math.floor(m.remaining%60).toString().padStart(2,'0')}`);
+    this.goal.setText(`${m.goal} KILLS`);
+    this.hp.setText(String(Math.ceil(p.hp)));this.armor.setText(String(Math.ceil(p.armor)));this.hp.style.color=p.hp<=25?'#ff9b9b':'#e0f8e9';this.icons[0]!.setTint(p.hp<=25?HUD_COLORS.enemy:HUD_COLORS.self);
     const ammo=p.ammo[p.weapon];this.ammo.setText(`${String(ammo.clip).padStart(2,'0')}  /  ${ammo.reserve}`);this.weapon.setText(`${WEAPONS[p.weapon].title}${p.reload>0?'  装弹中':''}`);
-    this.utility.setText(`G  HE × ${p.grenades}     M  ${muted?'静音':'音效开'}     ${p.controller==='ai'?'AI CONTROL':'PLAYER'}`);
+    this.utility.setText(`G  HE × ${p.grenades}     B  武器     M  ${muted?'静音':'音效开'}`);
     const message=!p.alive?`阵亡 · ${Math.ceil(p.respawn)} 秒后重生`:p.reload>0?`装弹 ${p.reload.toFixed(1)} s`:!locked&&p.controller==='human'?'点击画面锁定鼠标 · Esc 暂停':p.controller==='ai'?`AI 观战 · ${p.name} · P 接管 / V 切换视角`:'';
-    this.state.setText(message);this.state.setVisible(!menu&&!this.connectionOpen&&!!message);
-    this.feed.forEach((node,i)=>{node.setText(m.feed[i]?.text??'');node.setVisible(!!m.feed[i]);});
+    this.state.setText(message);this.state.setVisible(active&&!!message);
+    this.feed.forEach((row,i)=>{
+      const entry=m.feed[i],killer=entry?.actor===undefined?undefined:m.fighters[entry.actor],victim=entry?.victim===undefined?undefined:m.fighters[entry.victim],structured=!!killer&&!!victim,related=entry?.actor===own.id||entry?.victim===own.id,show=!!entry&&active;
+      row.background.setVisible(show);row.background.style.backgroundColor=related?'rgba(18,62,39,.20)':'rgba(6,17,25,.24)';row.background.style.borderColor=related?'rgba(99,212,144,.25)':'transparent';
+      for(const n of [row.killer,row.weapon,row.victim])n.setVisible(show&&structured);row.legacy.setVisible(show&&!structured);
+      if(killer&&victim){row.killer.setText(shortName(killer.name));row.victim.setText(shortName(victim.name));row.killer.style.color=fighterColor(killer,own);row.victim.style.color=fighterColor(victim,own);row.weapon.setText(`${entry?.weapon==='grenade'?'HE':entry?.weapon?WEAPONS[entry.weapon].title:'›'}${entry?.headshot?' HS':''} ›`);row.weapon.style.color=related?HUD_COLORS.self:'#b2c6d3';}
+      else{row.legacy.setText(entry?.text??'');row.legacy.style.color=entry?.team===own.team?HUD_COLORS.ally:HUD_COLORS.enemy;}
+    });
     this.damage.setVisible(!menu&&p.damageFlash>0);
-    this.scope.setVisible(!menu&&!this.connectionOpen&&p.alive&&p.weapon==='sniper'&&p.aiming);
-    this.cross.forEach(n=>{n.setVisible(!menu&&!this.connectionOpen&&p.alive&&p.weapon!=='sniper');n.style.backgroundColor=p.hit>0?'#ffac72':'#ddf9ec';});
-    this.slots.forEach((n,i)=>{n.style.color=p.weapon===['rifle','pistol','sniper'][i]?'#ffd6a3':'#99a9ad';});
-    this.rows.forEach((row,i)=>{const f=m.fighters[i];row.setText(f?`${f.team===0?'ALPHA':'BRAVO'}    ${f.name.padEnd(12)}    ${String(f.kills).padStart(3)}             ${f.deaths}       ${f.controller==='ai'?'AI':f.controller.toUpperCase()}`:'');});
+    this.scope.setVisible(active&&p.alive&&p.weapon==='sniper'&&p.aiming);
+    this.cross.forEach(n=>{n.setVisible(active&&p.alive&&p.weapon!=='sniper');n.style.backgroundColor=p.hit>0?'#ffac72':'#ddf9ec';});
+    this.weaponButtons.forEach((button,i)=>{const selected=p.weapon===(['rifle','pistol','sniper'] as WeaponId[])[i];button.setDisabled(!p.alive);button.style.backgroundColor=selected?'#173d36':'#152b3a';button.style.borderColor=selected?'#59ba8a':'#3a5568';this.weaponStates[i]!.setText(selected?'已装备':`选择 [${i+1}]`);this.weaponStates[i]!.style.color=selected?HUD_COLORS.self:'#a7bfce';});
+    const sorted=scoreRows(m,own);this.rows.forEach((row,i)=>{const f=sorted[i];row.id=f?.id??-1;if(!f)return;const tint=fighterColor(f,own),values=[f.team===0?'ALPHA':'BRAVO',f.name,String(f.kills),String(f.deaths),f.controller==='ai'?'AI':f.id===own.id?'YOU':'PLAYER'];row.background.style.backgroundColor=f.id===own.id?'rgba(61,137,91,.18)':f.team===own.team?'rgba(57,113,167,.06)':'rgba(168,75,82,.06)';row.cells.forEach((cell,j)=>{cell.setText(values[j]!);cell.style.color=tint;});});
     if(this.radarMap!==m.map.id)this.rebuildRadar(m);
-    this.blips.forEach((node,i)=>{const f=m.fighters[i]!;node.setVisible(f.alive&&(f.team===p.team||(!online?.active&&own.controller==='ai')));node.layout=r=>{const s=140/Math.max(m.map.width,m.map.depth);node.rect={x:r.x+(80+f.pos.x*s-2)*this.rootScale,y:r.y+(80+f.pos.z*s-2)*this.rootScale,width:4*this.rootScale,height:4*this.rootScale};};});
+    this.blips.forEach((node,i)=>{const f=m.fighters[i]!;node.style.backgroundColor=fighterColor(f,own);node.setVisible(f.alive&&(f.team===own.team||(!online?.active&&own.controller==='ai')));node.layout=r=>{const s=140/Math.max(m.map.width,m.map.depth);node.rect={x:r.x+(80+f.pos.x*s-2)*this.rootScale,y:r.y+(80+f.pos.z*s-2)*this.rootScale,width:4*this.rootScale,height:4*this.rootScale};};});
     this.hud.root.root.markDirty();
   }
   hit(x:number,y:number):boolean{return this.hud.hit(x,y,this.view.engine.canvas!);}
   showConnection(open:boolean):void{this.connectionOpen=open;}
-  snapshot(){return {...this.hud.snapshot(),crosshair:this.cross.map(n=>({...n.rect})),crosshairVisible:this.cross.some(n=>n.visible),scope:this.scope.snapshot(),connection:{open:this.connectionOpen,focus:this.hud.system.focus.focused?.id,fields:[this.url,this.room,this.name].map(n=>({id:n.id,value:n.value,focused:n.focused,selection:[n.selectionStart,n.selectionEnd]}))}};}
+  showWeapons(open:boolean):void{this.weaponsOpen=open;}
+  snapshot(){
+    const label=(n:GuiLabel)=>({text:n.text,color:n.style.color,fontSize:n.fontSize,visible:n.visible,rect:{...n.rect}});
+    return {...this.hud.snapshot(),radar:{...this.radar.rect},
+      vitals:{textureReady:!!this.iconTexture,health:label(this.hp),armor:label(this.armor),icons:this.icons.map(n=>({id:n.id,rect:{...n.rect},loaded:!!n.source}))},
+      killFeed:this.feed.map(row=>({visible:row.background.visible,background:row.background.style.backgroundColor,killer:label(row.killer),weapon:label(row.weapon),victim:label(row.victim)})),
+      scoreboard:{visible:this.scoreHeaders[0]?.visible,headers:this.scoreHeaders.map(label),rows:this.rows.map(row=>({id:row.id,cells:row.cells.map(label)}))},
+      weapons:{open:this.weaponsOpen,buttons:this.weaponButtons.map((n,i)=>({weapon:(['rifle','pistol','sniper'] as WeaponId[])[i],id:n.id,rect:{...n.rect},visible:n.visible,disabled:n.disabled}))},
+      crosshair:this.cross.map(n=>({...n.rect})),crosshairVisible:this.cross.some(n=>n.visible),scope:this.scope.snapshot(),
+      connection:{open:this.connectionOpen,focus:this.hud.system.focus.focused?.id,fields:[this.url,this.room,this.name].map(n=>({id:n.id,value:n.value,focused:n.focused,selection:[n.selectionStart,n.selectionEnd]}))}};
+  }
 }

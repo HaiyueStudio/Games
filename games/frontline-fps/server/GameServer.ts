@@ -53,7 +53,7 @@ export function createGameServer(options:ServerOptions={}){
           const joined=selected.join(message,peer);room=selected;token=joined.token;clearTimeout(joinDeadline);room.broadcast();return;
         }
         if(!room)throw new ProtocolError('NOT_JOINED','Join a room first.');
-        if(message.type==='input')room.input(token,peer,message.seq,message.command);else if(message.type==='release')room.release(token,peer);else if(message.type==='leave')room.leave(token,peer);else room.control(token,peer,message.ai);
+        if(message.type==='input')room.input(token,peer,message.seq,message.command);else if(message.type==='release')room.release(token,peer);else if(message.type==='leave')room.leave(token,peer);else if(message.type==='pause')room.pause(token,peer,message.paused);else room.control(token,peer,message.ai);
       } catch(error){const e=error instanceof ProtocolError?error:new ProtocolError('BAD_JSON','Malformed message.');peer.send({type:'error',code:e.code,message:e.message});if(++strikes>=3||['SESSION_EXPIRED','SERVER_FULL','ROOM_FULL','VERSION_MISMATCH'].includes(e.code))ws.close(1008,e.code);}
     });
     ws.on('close',()=>{clearTimeout(joinDeadline);connections.delete(ws);room?.disconnect(token,peer);});

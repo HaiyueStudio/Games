@@ -1,5 +1,7 @@
 import { Camera3D, CartesianTransform3D, DirectionalLight, Entity, EnvironmentLight, Mesh3D, PbrMaterial, createBox3D, createSphere3D, type Scene } from '@haiyue/engine';
-import { loadGltfModel, disposeGltfModel, type LoadedGltfModel } from '@haiyue/extensions/gltf';
+import { Transform3D } from '@haiyue/engine/components';
+import { createCylinder3D } from '@haiyue/engine/geometry';
+import { loadGltfModel, disposeGltfModel, applyGltfAnimationClip, setGltfMaterialVariant, type LoadedGltfModel } from '@haiyue/extensions/gltf';
 import { GameEngine } from '../../session/GameEngine';
 import { eye, WEAPONS, type Fighter, type Match, type WeaponId } from '../rules/model';
 import type { ArenaMap } from '../maps/maps';
@@ -18,8 +20,9 @@ export class ArenaView {
   readonly cameraTransform=new CartesianTransform3D();
   readonly camera=new Camera3D({fov:Math.PI/2.6,near:.035,far:180});
   private mapRoot=new Entity('Arena map');
-  private actors:{body:Part;pose:Part;legs:Part[];arms:Part[];gun:Part;model:Entity|null;flash:Part;weapon:WeaponId}[]=[];
+  private actors:{body:Part;pose:Part;character:LoadedGltfModel;animation:string;sample:number;gun:Part;model:Entity|null;flash:Part;weapon:WeaponId}[]=[];
   private gunRig:Part;
+  private supportRig:Part;
   private guns=new Map<WeaponId,Entity>();
   private flash:Part;
   private effects:CombatEffects;
@@ -28,6 +31,7 @@ export class ArenaView {
   private traces:Part[]=[];
   private grenades:Part[]=[];
   private models:LoadedGltfModel[]=[];
+  private characters:LoadedGltfModel[]=[];
   private materials=new Map<string,PbrMaterial>();
   private boxGeometry=createBox3D();
   private sphereGeometry=createSphere3D({radius:.5,widthSegments:12,heightSegments:8});
@@ -43,9 +47,17 @@ export class ArenaView {
     this.scene.add(new Entity('Sky fill').addComponent(new EnvironmentLight({intensity:.95,diffuseColor:[.5,.59,.68],specularColor:[.7,.77,.83]})));
     this.scene.add(this.mapRoot);
     this.gunRig=this.group('First person weapon',camera);
-    this.box('Gloved right hand',this.gunRig.entity,[.015,-.18,.08],[.12,.14,.19],'#293b42');
-    this.box('Right sleeve',this.gunRig.entity,[.05,-.28,.22],[.15,.20,.36],'#446574');
-    const leftArm=this.box('Support arm',this.gunRig.entity,[-.2,-.19,-.05],[.13,.14,.34],'#446574');leftArm.transform.setRotation(.2,-.5,-.35);
+    const sleeveGeometry=createCylinder3D({radiusTop:.04,radiusBottom:.065,height:1,radialSegments:16});
+    const sleeve=(name:string,parent:Entity,elbow:[number,number,number],hand:[number,number,number])=>{
+      const delta=vec3.subtract(hand,elbow),y=vec3.normalize(delta),x=vec3.normalize(vec3.cross(y,[0,0,1])),z=vec3.cross(x,y),mid=vec3.mulScalar(vec3.add(elbow,hand),.5);
+      const matrix=new Float32Array([x[0]!,x[1]!,x[2]!,0,delta[0]!,delta[1]!,delta[2]!,0,z[0]!,z[1]!,z[2]!,0,mid[0]!,mid[1]!,mid[2]!,1]);
+      parent.addChild(new Entity(name).addComponent(new Transform3D().setMatrix(matrix)).addComponent(new Mesh3D(sleeveGeometry,this.material('#344c54'))));
+    };
+    this.sphere('Gloved right hand',this.gunRig.entity,[.015,-.10,-.04],[.08,.095,.12],'#293b42');
+    sleeve('Right sleeve',this.gunRig.entity,[.10,-.35,.30],[.015,-.10,-.04]);
+    this.supportRig=this.group('Support arm rig',this.gunRig.entity);
+    this.sphere('Gloved support hand',this.supportRig.entity,[-.02,-.035,-.26],[.09,.075,.13],'#293b42');
+    sleeve('Support sleeve',this.supportRig.entity,[-.19,-.32,.14],[-.02,-.035,-.26]);
     this.flash=this.effects.createFlash(this.gunRig.entity);
     for(let i=0;i<48;i++){const tracer=this.box('Shot tracer',undefined,[0,-100,0],[.006,.006,1],'#ffb84b',true);tracer.entity.getComponent(Mesh3D)!.material=this.effects.tracerMaterial;this.traces.push(tracer);}
     for(let i=0;i<20;i++)this.grenades.push(this.sphere('HE grenade',undefined,[0,-100,0],[.18,.22,.18],'#57775c'));
@@ -67,14 +79,15 @@ export class ArenaView {
   async load(signal:AbortSignal):Promise<void>{
     await this.effects.load(this.engine,signal);if(this.disposed||signal.aborted)return;
     const ids=['rifle','pistol','sniper','grenade'] as const;
-    const results=await Promise.allSettled(ids.map(id=>loadGltfModel(new URL(`./assets/models/${id}.glb`,location.href).href,{signal,assetManager:this.engine.assetManager??null})));
-    for(const result of results)if(result.status==='fulfilled')this.models.push(result.value);
-    if(this.disposed||signal.aborted){for(const model of this.models)disposeGltfModel(model);this.models=[];return;}
+    const results=await Promise.allSettled([...ids,...Array.from({length:10},()=> 'soldier' as const)].map(id=>loadGltfModel(new URL(`./assets/models/${id}.glb`,location.href).href,{signal,assetManager:this.engine.assetManager??null})));
+    results.forEach((result,i)=>{if(result.status==='fulfilled')(i<4?this.models:this.characters).push(result.value);});
+    if(this.disposed||signal.aborted){for(const model of [...this.models,...this.characters])disposeGltfModel(model);this.models=[];this.characters=[];return;}
     const failure=results.find(r=>r.status==='rejected');if(failure?.status==='rejected')throw failure.reason;
     ids.forEach((id,i)=>{const model=(results[i] as PromiseFulfilledResult<LoadedGltfModel>).value;
       if(id==='grenade')return;
-      const mount=this.group(`Kenney ${id}`,this.gunRig.entity);mount.transform.setScale(.75,.75,.75);mount.entity.addChild(model.root);this.guns.set(id,mount.entity);
-    });this.loadedModels=4;
+      const mount=this.group(`Modern ${id}`,this.gunRig.entity);mount.transform.setScale(.75,.75,.75);mount.entity.addChild(model.root);this.guns.set(id,mount.entity);
+    });this.loadedModels=5;
+    for(const character of this.characters)for(const name of ['Idle','Walk','Crouch','CrouchWalk'])if(!character.animationClips.some(c=>c.name===name))throw Error(`SWAT animation missing: ${name}`);
     // The original GLB is instanced for world weapons. Geometry/material ownership remains with the loaded templates.
     for(let i=0;i<this.grenades.length;i++){const visual=instantiateModel(this.models[3]!.root);this.grenades[i]!.entity.removeComponent(Mesh3D);this.grenades[i]!.entity.addChild(visual);this.grenades[i]!.transform.setScale(.65,.65,.65);}
   }
@@ -87,11 +100,18 @@ export class ArenaView {
     for(const [i,b] of map.blocks.entries()){
       const tone=b.kind==='crate'?'#806442':b.kind==='door'?'#625447':b.kind==='ice'?'#77a5b9':ice?'#6c929f':['#c1aa85','#bba17a','#c8b28f'][i%3]!;
       const wall=this.box(b.kind,this.mapRoot,[b.x,b.y,b.z],[b.w,b.h,b.d],tone);
-      if(b.kind==='wall'||b.kind==='ice'){
+      if(b.kind==='wall'||b.kind==='ice'||b.kind==='stair'||b.kind==='platform'){
         const key=`surface:${tone}:${b.w}:${b.h}:${b.d}`;let material=this.materials.get(key);
         if(!material){material=new PbrMaterial({baseColor:color(tone),roughness:.94,baseColorTexture:ice?this.ice:this.stone,
           textureMappings:{baseColor:{scale:[Math.max(b.w,b.d)/3,b.h/2]}},samplers:{baseColor:{addressModeU:'repeat',addressModeV:'repeat'}}});this.materials.set(key,material);}
         wall.entity.getComponent(Mesh3D)!.material=material;
+      }
+      if(b.kind==='stair'){
+        this.box('Stair tread edge',this.mapRoot,[b.x,b.y+b.h/2+.008,b.z+b.d/2-.04],[b.w,.016,.08],'#dfcfb0');continue;
+      }
+      if(b.kind==='platform'){
+        this.box('Terrace paving',this.mapRoot,[b.x,b.y+b.h/2+.006,b.z],[b.w,.012,b.d],'#cbb591');
+        for(let x=-b.w/2+1;x<b.w/2;x+=1)this.box('Terrace paving joint',this.mapRoot,[b.x+x,b.y+b.h/2+.014,b.z],[.018,.009,b.d],'#9f8968');continue;
       }
       if(b.y-b.h/2>2)continue;
       this.box('Coping',this.mapRoot,[b.x,b.y+b.h/2+.07,b.z],[b.w+.14,.14,b.d+.14],ice?'#d4ebee':'#d7c6a9');
@@ -127,7 +147,7 @@ export class ArenaView {
     if(!ice){
       for(const [x,z] of [[27,-21],[-29,-23]] as const){
         const c=x>0?'#d59a56':'#83b8b5';
-        for(const s of [-1,1]){this.box('Site perimeter',this.mapRoot,[x+s*3,.03,z],[.08,.04,6],c);this.box('Site perimeter',this.mapRoot,[x,.03,z+s*3],[6,.04,.08],c);}
+        const y=x>0?1.83:.03;for(const s of [-1,1]){this.box('Site perimeter',this.mapRoot,[x+s*3,y,z],[.08,.04,6],c);this.box('Site perimeter',this.mapRoot,[x,y,z+s*3],[6,.04,.08],c);}
       }
       for(let i=0;i<7;i++){
         this.box('Skyline tower',this.mapRoot,[-40+i*13,4+i%3,-38],[7,8+i%3*2,5],'#a5947c');
@@ -136,21 +156,15 @@ export class ArenaView {
     }
   }
   setFighters(fighters:Fighter[]):void {
-    for(const actor of this.actors)actor.body.entity.destroy();this.actors=[];
+    for(const actor of this.actors){actor.character.root.parent?.removeChild(actor.character.root);actor.body.entity.destroy();}this.actors=[];
     for(const p of fighters){
-      const body=this.group(p.name),pose=this.group('Animated hips',body.entity),suit=p.team===0?'#416c7d':'#9d7650',accent=p.team===0?'#7ce7e6':'#ffbb68';
-      this.box('Torso',pose.entity,[0,.26,0],[.56,.65,.36],suit);
-      this.box('Plate carrier',pose.entity,[0,.28,-.2],[.46,.46,.09],'#303c40');
-      this.box('Team patch',pose.entity,[.17,.43,-.255],[.10,.09,.025],accent,true);
-      this.sphere('Head',pose.entity,[0,.75,0],[.34,.38,.33],'#be9c7b');
-      this.sphere('Helmet',pose.entity,[0,.85,.02],[.4,.25,.39],'#394b4f');
-      this.box('Visor',pose.entity,[0,.76,-.17],[.30,.08,.045],'#253841');
-      this.box('Belt',pose.entity,[0,-.05,0],[.58,.12,.4],'#303b38');
-      const legs=[-.16,.16].map(x=>this.box('Leg',pose.entity,[x,-.43,0],[.22,.69,.27],suit));
-      const arms=[-.32,.32].map(x=>this.box('Arm',pose.entity,[x,.26,-.20],[.19,.23,.55],suit));
-      const gun=this.group('World weapon',pose.entity);gun.transform.setPosition(.13,.32,-.34).setScale(.85,.85,.85);
+      const body=this.group(p.name),pose=this.group('Animated hips',body.entity),character=this.characters[p.id]!;
+      setGltfMaterialVariant(character,p.team===0?'Alpha':'Bravo');
+      const frame=this.group('CC0 SWAT',pose.entity);frame.transform.setPosition(0,-.82,0);frame.entity.addChild(character.root);
+      this.box('Team patch',pose.entity,[.15,.48,-.14],[.08,.08,.025],p.team===0?'#74bdff':'#ff8c7b',true);
+      const gun=this.group('World weapon',pose.entity);gun.transform.setPosition(.13,.44,-.32).setScale(.85,.85,.85);
       const template=this.models[p.weapon==='rifle'?0:p.weapon==='pistol'?1:2],model=template?instantiateModel(template.root):null;if(model)gun.entity.addChild(model);
-      const flash=this.effects.createFlash(gun.entity);this.actors.push({body,pose,legs,arms,gun,model,flash,weapon:p.weapon});
+      const flash=this.effects.createFlash(gun.entity);this.actors.push({body,pose,character,animation:'',sample:-1,gun,model,flash,weapon:p.weapon});
     }
   }
   sync(m:Match,viewId:number):void {
@@ -166,16 +180,17 @@ export class ArenaView {
       }
       const death=collapsePose(p),floor=m.map.blocks.filter(b=>b.solid&&b.y+b.h/2<=p.pos.y+.08&&Math.abs(p.pos.x-b.x)<b.w/2&&Math.abs(p.pos.z-b.z)<b.d/2).reduce((y,b)=>Math.max(y,b.y+b.h/2),0);
       a.body.entity.disabled=p.id===viewId;
-      a.body.transform.setPosition(p.pos.x,p.alive?p.pos.y-(p.crouch?.4:0):Math.max(floor,p.pos.y+p.vy*death.age-9*death.age**2),p.pos.z).setRotation(0,p.yaw,0);
+      a.body.transform.setPosition(p.pos.x,p.alive?p.pos.y:Math.max(floor,p.pos.y+p.vy*death.age-9*death.age**2),p.pos.z).setRotation(0,p.yaw,0);
       a.pose.transform.setPosition(0,death.hip,0).setRotation(death.pitch,0,death.roll);
-      a.legs.forEach((leg,i)=>leg.transform.setRotation(p.alive&&p.moving?Math.sin(m.time*12+i*Math.PI)*.45:death.fall*.12,0,0));
-      a.arms.forEach((arm,i)=>arm.transform.setRotation(-death.fall*.4,0,(i?1:-1)*death.fall*.5));
-      a.gun.transform.setRotation(p.alive?p.pitch:-death.fall*.3,0,0);
+      const animation=!p.alive?'Idle':p.crouch?(p.moving?'CrouchWalk':'Crouch'):p.moving?'Walk':'Idle',sample=p.alive&&p.moving?Math.floor(m.time*30)/30:0;
+      if(a.animation!==animation||a.sample!==sample){applyGltfAnimationClip(a.character.animationClips.find(c=>c.name===animation)!,sample);a.animation=animation;a.sample=sample;}
+      a.gun.transform.setPosition(.13,.44-(p.alive&&p.crouch?.49:0),-.32).setRotation(p.alive?p.pitch:-death.fall*.3,0,0);
       a.flash.transform.setPosition(...MUZZLES[p.weapon]);this.effects.flash(a.flash,p.alive?p.muzzle:0,p.weapon,p.ammo[p.weapon].clip);
     }
     this.gunRig.entity.disabled=!player.alive||(player.weapon==='sniper'&&player.aiming);
     const bob=player.moving?Math.sin(m.time*11)*.014:Math.sin(m.time*2)*.003;
     const reload=player.reload>0?Math.sin((1-player.reload/WEAPONS[player.weapon].reload)*Math.PI):0;
+    this.supportRig.transform.setPosition(player.weapon==='pistol'?.045:0,player.weapon==='pistol'?-.075:0,player.weapon==='pistol'?.21:0);
     this.gunRig.transform.setPosition(player.aiming?.015:.26,-.25+bob-reload*.35-(player.switching>0?.25:0),(player.weapon==='sniper'?-.80:-.64)+player.muzzle*.7+kick.back)
       .setRotation(-reload*.6+kick.barrel,0,reload*.45+kick.roll);
     for(const [id,gun] of this.guns)gun.disabled=id!==player.weapon;
@@ -201,12 +216,12 @@ export class ArenaView {
   get combatVisuals(){return {...this.effects.snapshot(),tracers:this.renderedTraces,firstPersonFlash:!this.gunRig.entity.disabled&&!this.flash.entity.disabled,firstPersonWeaponVisible:!this.gunRig.entity.disabled,camera:{pitch:this.cameraTransform.rotation[0],yaw:this.cameraTransform.rotation[1],fov:this.camera.fov},weaponPose:{position:Array.from(this.gunRig.transform.position),rotation:Array.from(this.gunRig.transform.rotation)},worldFlashes:this.actors.filter(a=>!a.flash.entity.disabled&&!a.body.entity.disabled).length,corpses:this.actors.filter(a=>!a.body.entity.disabled&&a.pose.transform.rotation[0]!>.01).map(a=>({name:a.body.entity.name,rotation:Array.from(a.pose.transform.rotation),hip:a.pose.transform.position[1]}))};}
   dispose():void {
     if(this.disposed)return;this.disposed=true;this.scene.destroy();
-    for(const model of this.models)disposeGltfModel(model);this.models=[];
+    for(const model of [...this.models,...this.characters])disposeGltfModel(model);this.models=[];this.characters=[];
     // Scene render systems own GPU caches; geometry/material values are plain CPU resources.
     this.effects.dispose();this.tracerOrigins.clear();this.materials.clear();this.guns.clear();this.actors=[];this.traces=[];this.grenades=[];
   }
   get modelInstances(){
     const count=(e:Entity):number=>Number(!!e.getComponent(Mesh3D))+e.children.reduce((n,c)=>n+count(c),0);
-    return {viewMeshes:[...this.guns.values()].map(count),worldMeshes:this.actors.map(a=>count(a.gun.entity)),grenadeMeshes:count(this.grenades[0]!.entity)};
+    return {viewMeshes:[...this.guns.values()].map(count),worldMeshes:this.actors.map(a=>count(a.gun.entity)),grenadeMeshes:count(this.grenades[0]!.entity),characterMeshes:this.actors.map(a=>count(a.character.root)),characters:this.characters.length,animations:this.actors.map(a=>a.animation)};
   }
 }

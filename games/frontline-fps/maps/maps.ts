@@ -1,15 +1,15 @@
 export type MapId = 'dust-route' | 'ice-arena';
 export type Vec3 = { x: number; y: number; z: number };
-export type Block = { x: number; y: number; z: number; w: number; h: number; d: number; kind: 'wall' | 'crate' | 'ice' | 'door'; solid: boolean };
+export type Block = { x: number; y: number; z: number; w: number; h: number; d: number; kind: 'wall' | 'crate' | 'ice' | 'door' | 'stair' | 'platform'; solid: boolean };
 export type ArenaMap = {
   id: MapId; title: string; subtitle: string; width: number; depth: number;
   blocks: Block[]; spawns: [Vec3[], Vec3[]]; routes: Vec3[];
   areas: { name: string; x: number; z: number; radius: number }[];
 };
-const p = (x: number, z: number): Vec3 => ({ x, y: 0, z });
+const p = (x: number, z: number, y = 0): Vec3 => ({ x, y, z });
 function arena(id: MapId, width: number, depth: number): ArenaMap {
   return { id, title: id === 'dust-route' ? '沙城 / DUST ROUTE' : '冰域 / ICE ARENA',
-    subtitle: id === 'dust-route' ? 'Dust2 路线风格 · 原创简化地图' : 'Iceworld 四掩体布局 · 原创竞技场',
+    subtitle: id === 'dust-route' ? '沙城路线 · 楼梯高台与攀跳箱组' : 'Iceworld 四掩体布局 · 原创竞技场',
     width, depth, blocks: [], spawns: [[], []], routes: [], areas: [] };
 }
 function block(m: ArenaMap, x: number, z: number, w: number, d: number, h = 5, kind: Block['kind'] = 'wall', y = h / 2): void {
@@ -34,9 +34,20 @@ function dust(): ArenaMap {
   // Tunnel roof is solid above the player, but never blocks navigation on the floor.
   block(m, -30, 7, 6.5, 24, .5, 'wall', 4.3);
   block(m, -30, -8, 6.5, 5, .5, 'wall', 4.3);
-  for (const [x,z,w,d,h] of [[-29,-24,3,3,2.2],[-18,-13,2.5,3,1.6],[-5,8,3,3,1.8],[8,10,3,3,2.5],[29,-20,3.5,3.5,2.4],[19,-22,3,3,1.8],[30,9,2.5,3,1.8],[1,24,3,2,1.4]] as const) block(m,x,z,w,d,h,'crate');
+  // A terrace has a long stair approach; short A is a second, lower fighting level.
+  block(m,29,-16,10,12,1.8,'platform');
+  for(let i=0;i<10;i++)block(m,29.5,-4.3-i*.6,4.5,.6,(i+1)*.18,'stair');
+  block(m,11.5,-6,8,4,1.44,'platform');
+  for(let i=0;i<8;i++)block(m,11,-.25-i*.5,3.5,.5,(i+1)*.18,'stair');
+  // Waist-high parapets preserve views and cover without closing the stair entrances.
+  block(m,33.8,-16,.4,12,.85,'wall',2.225);
+  block(m,25,-21.8,2,.4,.85,'wall',2.225);
+  for (const [x,z,w,d,h] of [[-29,-24,3,3,2.2],[-18,-13,2.5,3,1.6],[-5,8,3,3,1.8],[8,10,3,3,2.5],[19,-22,3,3,1.8],[30,9,2.5,3,1.8],[1,24,3,2,1.4]] as const) block(m,x,z,w,d,h,'crate');
+  block(m,28,-19,2.7,2.7,1.4,'crate',2.5);
+  // Each rise is below the jump apex; none can be climbed merely by walking.
+  for(const [x,z,w,d,h] of [[-31.5,-20.7,1.6,1.6,.65],[-30.2,-22.1,1.8,1.8,1.3],[3.1,23.8,1.5,1.5,.7],[4.1,22.2,1.8,1.8,1.4],[5.3,20.6,2,2,2.1]] as const)block(m,x,z,w,d,h,'crate');
   m.spawns = [Array.from({length:5},(_,i)=>p(-8+i*3,27)),Array.from({length:5},(_,i)=>p(-6+i*3,-28))];
-  m.routes = [p(-30,20),p(-30,-4),p(-29,-20),p(-17,-18),p(-5,-17),p(0,5),p(8,1),p(13,-8),p(32,-18),p(30,20),p(20,27)];
+  m.routes = [p(-30,20),p(-30,-4),p(-28,-19),p(-17,-18),p(-5,-17),p(0,5),p(8,1),p(13,-6,1.44),p(31,-14,1.8),p(30,20),p(20,27)];
   m.areas = [{name:'T 出生点',x:0,z:27,radius:10},{name:'B 区',x:-28,z:-22,radius:12},{name:'B 洞',x:-30,z:6,radius:10},{name:'中门',x:0,z:0,radius:12},{name:'A 大道',x:30,z:10,radius:16},{name:'A 区',x:26,z:-20,radius:12},{name:'CT 出生点',x:0,z:-27,radius:10}];
   return m;
 }
