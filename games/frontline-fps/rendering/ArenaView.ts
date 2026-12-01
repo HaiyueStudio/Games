@@ -8,6 +8,10 @@ import type { ArenaMap } from '../maps/maps';
 import { stoneSurface } from './surfaces';
 import { instantiateModel } from './modelInstances';
 import { vec3 } from 'wgpu-matrix';
+import { SwarmView } from './SwarmView';
+import { buildOutpostScenery } from './OutpostScenery';
+import { UtilityEffects } from './UtilityEffects';
+import { MAX_GRENADES } from '../rules/utilities';
 import { CombatEffects } from './CombatEffects';
 import { MUZZLES, collapsePose, sniperRecoil, explosionShake } from './combatVisuals';
 import type { CombatEvent } from '../rules/model';
@@ -25,7 +29,8 @@ export class ArenaView {
   private supportRig:Part;
   private guns=new Map<WeaponId,Entity>();
   private flash:Part;
-  private effects:CombatEffects;
+  private swarm:SwarmView;private sun:DirectionalLight;
+  private effects:CombatEffects;private utilities:UtilityEffects;private grenadeBodies:{he:Entity;flash:Entity;smoke:Entity}[]=[];
   private tracerOrigins=new Map<number,Vec3>();
   private renderedTraces:{actor:number;from:Vec3;to:Vec3}[]=[];
   private traces:Part[]=[];
@@ -42,8 +47,8 @@ export class ArenaView {
   constructor(readonly engine:GameEngine){
     const camera=new Entity('FPS camera').addComponent(this.camera).addComponent(this.cameraTransform);
     this.scene=engine.createScene({name:'Frontline FPS',camera,view:{clearColor:{r:.52,g:.65,b:.74,a:1}},render3D:{priority:10,renderProfile:'batched',loadOp:'clear'},render2D:false,gui:false});
-    this.effects=new CombatEffects(this.scene,engine,camera);
-    this.scene.add(new Entity('Sun').addComponent(new DirectionalLight({direction:[-.6,-1,-.35],intensity:2.7,color:[1,.91,.77],castShadow:true,shadow:{mapSize:1024,extent:42,far:95,bias:.0015}})));
+    this.effects=new CombatEffects(this.scene,engine,camera);this.utilities=new UtilityEffects(this.scene);this.swarm=new SwarmView(this.scene,engine);
+    this.sun=new DirectionalLight({direction:[-.6,-1,-.35],intensity:2.7,color:[1,.91,.77],castShadow:true,shadow:{mapSize:1024,extent:42,far:95,bias:.0015}});this.scene.add(new Entity('Sun').addComponent(this.sun));
     this.scene.add(new Entity('Sky fill').addComponent(new EnvironmentLight({intensity:.95,diffuseColor:[.5,.59,.68],specularColor:[.7,.77,.83]})));
     this.scene.add(this.mapRoot);
     this.gunRig=this.group('First person weapon',camera);
@@ -60,7 +65,7 @@ export class ArenaView {
     sleeve('Support sleeve',this.supportRig.entity,[-.19,-.32,.14],[-.02,-.035,-.26]);
     this.flash=this.effects.createFlash(this.gunRig.entity);
     for(let i=0;i<48;i++){const tracer=this.box('Shot tracer',undefined,[0,-100,0],[.006,.006,1],'#ffb84b',true);tracer.entity.getComponent(Mesh3D)!.material=this.effects.tracerMaterial;this.traces.push(tracer);}
-    for(let i=0;i<20;i++)this.grenades.push(this.sphere('HE grenade',undefined,[0,-100,0],[.18,.22,.18],'#57775c'));
+    for(let i=0;i<MAX_GRENADES;i++)this.grenades.push(this.sphere('HE grenade',undefined,[0,-100,0],[.18,.22,.18],'#57775c'));
     engine.switchScene(this.scene);
   }
   private material(hex:string,emissive=false):PbrMaterial {
@@ -77,7 +82,7 @@ export class ArenaView {
     const part=this.group(name,parent);part.transform.setPosition(...pos).setScale(...scale);part.entity.addComponent(new Mesh3D(this.sphereGeometry,this.material(hex,emissive)));return part;
   }
   async load(signal:AbortSignal):Promise<void>{
-    await this.effects.load(this.engine,signal);if(this.disposed||signal.aborted)return;
+    await Promise.all([this.effects.load(this.engine,signal),this.utilities.load(this.engine,signal)]);if(this.disposed||signal.aborted)return;
     const ids=['rifle','pistol','sniper','grenade'] as const;
     const results=await Promise.allSettled([...ids,...Array.from({length:10},()=> 'soldier' as const)].map(id=>loadGltfModel(new URL(`./assets/models/${id}.glb`,location.href).href,{signal,assetManager:this.engine.assetManager??null})));
     results.forEach((result,i)=>{if(result.status==='fulfilled')(i<4?this.models:this.characters).push(result.value);});
@@ -89,13 +94,21 @@ export class ArenaView {
     });this.loadedModels=5;
     for(const character of this.characters)for(const name of ['Idle','Walk','Crouch','CrouchWalk'])if(!character.animationClips.some(c=>c.name===name))throw Error(`SWAT animation missing: ${name}`);
     // The original GLB is instanced for world weapons. Geometry/material ownership remains with the loaded templates.
-    for(let i=0;i<this.grenades.length;i++){const visual=instantiateModel(this.models[3]!.root);this.grenades[i]!.entity.removeComponent(Mesh3D);this.grenades[i]!.entity.addChild(visual);this.grenades[i]!.transform.setScale(.65,.65,.65);}
+    const canGeometry=createCylinder3D({radiusTop:.10,radiusBottom:.10,height:.34,radialSegments:16});
+    for(const part of this.grenades){
+      const visual=instantiateModel(this.models[3]!.root);part.entity.removeComponent(Mesh3D);part.entity.addChild(visual);part.transform.setScale(.65,.65,.65);
+      const can=(name:string,tint:string,band:string)=>{const body=this.group(name,part.entity);body.entity.addComponent(new Mesh3D(canGeometry,this.material(tint)));this.box('Utility identification band',body.entity,[0,.08,0],[.205,.06,.205],band);this.box('Utility cap and lever',body.entity,[.03,.20,0],[.08,.06,.22],'#3b4547');return body.entity;};
+      this.grenadeBodies.push({he:visual,flash:can('Flashbang canister','#d4d6ce','#dd9b45'),smoke:can('Smoke grenade canister','#60735a','#cbd5c1')});
+    }
   }
   setMap(map:ArenaMap):void {
-    this.effects.reset();this.tracerOrigins.clear();this.renderedTraces=[];
+    this.effects.reset();this.utilities.reset();this.swarm.reset();this.tracerOrigins.clear();this.renderedTraces=[];
     this.mapRoot.destroy();this.mapRoot=new Entity('Arena map');this.scene.add(this.mapRoot);
     const ice=map.id==='ice-arena';this.engine.clearColor=ice?{r:.28,g:.43,b:.57,a:1}:{r:.52,g:.65,b:.74,a:1};
+    if(map.id==='swarm-outpost')this.engine.clearColor={r:.22,g:.14,b:.16,a:1};
+    this.sun.color=map.id==='swarm-outpost'?[1,.67,.42]:[1,.91,.77];
     this.scene.renderView.clearColor=this.engine.clearColor;
+    if(map.id==='swarm-outpost'){buildOutpostScenery(this.mapRoot,map);return;}
     this.box('Ground',this.mapRoot,[0,-.25,0],[map.width,.5,map.depth],ice?'#bbd6df':'#b6a17e');
     for(const [i,b] of map.blocks.entries()){
       const tone=b.kind==='crate'?'#806442':b.kind==='door'?'#625447':b.kind==='ice'?'#77a5b9':ice?'#6c929f':['#c1aa85','#bba17a','#c8b28f'][i%3]!;
@@ -203,8 +216,8 @@ export class ArenaView {
       part.transform.setPosition(origin.x+dx*mid,origin.y+dy*mid,origin.z+dz*mid).setRotation(-Math.atan2(dy,Math.hypot(dx,dz)),Math.atan2(dx,dz),0).setScale(.006,.006,Math.max(.001,head-tail));
       this.renderedTraces.push({actor:t.actor,from:{...origin},to:{...t.to}});
     });
-    this.grenades.forEach((part,i)=>{const g=m.grenades[i];part.entity.disabled=!g;if(g)part.transform.setPosition(g.pos.x,g.pos.y,g.pos.z).setRotation(m.time*7,m.time*5,0);});
-    this.effects.update(m.time);
+    this.grenades.forEach((part,i)=>{const g=m.grenades[i];part.entity.disabled=!g;if(g){part.transform.setPosition(g.pos.x,g.pos.y,g.pos.z).setRotation(m.time*7,m.time*5,0);const bodies=this.grenadeBodies[i]!;for(const kind of ['he','flash','smoke'] as const)bodies[kind].disabled=kind!==(g.kind??'he');}});
+    this.effects.update(m.time);this.utilities.sync(m,this.cameraTransform.rotation[0]!,this.cameraTransform.rotation[1]!);this.swarm.sync(m,viewId);
   }
   private muzzlePosition(p:Fighter,viewId:number,weapon:WeaponId):Vec3 {
     let point:Float32Array;const muzzle=MUZZLES[weapon];
@@ -212,13 +225,15 @@ export class ArenaView {
     else{const a=this.actors[p.id]!;point=vec3.transformMat4(muzzle,a.gun.transform.localMatrix);point=vec3.transformMat4(point,a.pose.transform.localMatrix);point=vec3.transformMat4(point,a.body.transform.localMatrix);}
     return {x:point[0]!,y:point[1]!,z:point[2]!};
   }
-  combat(event:CombatEvent,time:number):void {this.effects.receive(event,time);}
-  get combatVisuals(){return {...this.effects.snapshot(),tracers:this.renderedTraces,firstPersonFlash:!this.gunRig.entity.disabled&&!this.flash.entity.disabled,firstPersonWeaponVisible:!this.gunRig.entity.disabled,camera:{pitch:this.cameraTransform.rotation[0],yaw:this.cameraTransform.rotation[1],fov:this.camera.fov},weaponPose:{position:Array.from(this.gunRig.transform.position),rotation:Array.from(this.gunRig.transform.rotation)},worldFlashes:this.actors.filter(a=>!a.flash.entity.disabled&&!a.body.entity.disabled).length,corpses:this.actors.filter(a=>!a.body.entity.disabled&&a.pose.transform.rotation[0]!>.01).map(a=>({name:a.body.entity.name,rotation:Array.from(a.pose.transform.rotation),hip:a.pose.transform.position[1]}))};}
+  get swarmReady(){return this.swarm.ready;}
+  async loadSwarm(signal:AbortSignal):Promise<void>{await this.swarm.load(signal);if(this.swarm.ready)this.loadedModels=7;}
+  combat(event:CombatEvent,time:number):void {this.effects.receive(event,time);this.utilities.receive(event,time);}
+  get combatVisuals(){return {...this.effects.snapshot(),utilities:this.utilities.snapshot(),swarm:this.swarm.snapshot(),tracers:this.renderedTraces,firstPersonFlash:!this.gunRig.entity.disabled&&!this.flash.entity.disabled,firstPersonWeaponVisible:!this.gunRig.entity.disabled,camera:{pitch:this.cameraTransform.rotation[0],yaw:this.cameraTransform.rotation[1],fov:this.camera.fov},weaponPose:{position:Array.from(this.gunRig.transform.position),rotation:Array.from(this.gunRig.transform.rotation)},worldFlashes:this.actors.filter(a=>!a.flash.entity.disabled&&!a.body.entity.disabled).length,corpses:this.actors.filter(a=>!a.body.entity.disabled&&a.pose.transform.rotation[0]!>.01).map(a=>({name:a.body.entity.name,rotation:Array.from(a.pose.transform.rotation),hip:a.pose.transform.position[1]}))};}
   dispose():void {
     if(this.disposed)return;this.disposed=true;this.scene.destroy();
     for(const model of [...this.models,...this.characters])disposeGltfModel(model);this.models=[];this.characters=[];
     // Scene render systems own GPU caches; geometry/material values are plain CPU resources.
-    this.effects.dispose();this.tracerOrigins.clear();this.materials.clear();this.guns.clear();this.actors=[];this.traces=[];this.grenades=[];
+    this.effects.dispose();this.utilities.dispose();this.swarm.dispose();this.grenadeBodies=[];this.tracerOrigins.clear();this.materials.clear();this.guns.clear();this.actors=[];this.traces=[];this.grenades=[];
   }
   get modelInstances(){
     const count=(e:Entity):number=>Number(!!e.getComponent(Mesh3D))+e.children.reduce((n,c)=>n+count(c),0);

@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "license": "CC-BY-SA-4.0",
+  "generator": "scripts/prepare-frontline-swarm.py",
+  "files": [
+    {
+      "path": "models/swarm-spider.glb",
+      "author": "Guillaume \"GuieA_7\" Englert",
+      "source": "https://opengameart.org/node/77428",
+      "license": "CC-BY-SA-4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "sourceSha256": "a81c745c7ed93901832c63ee96f20a43a9587b71f2f51d72cb637d8b7988038b",
+      "textureSha256": "fb931c22219387d8a4de8655eae42c64b9baf5a8b7de806a8d0cb8627bcd5d3b",
+      "bytes": 946684,
+      "sha256": "25998638f290dea1a64915b83e0bc9647d6437d2ecc29acaa06c2d10e3eca779",
+      "bones": 39,
+      "normalizedLength": 1.9,
+      "animations": [
+        "Idle",
+        "Walk",
+        "Attack",
+        "Death"
+      ],
+      "modifications": "Embedded original PNG; PBR material; metre/axis normalization; original IK sampled at 25 Hz into glTF joint TRS. Derived model retains CC BY-SA 4.0."
+    },
+    {
+      "path": "models/swarm-scorpion.glb",
+      "author": "Guillaume \"GuieA_7\" Englert",
+      "source": "https://opengameart.org/content/scorpion-3d",
+      "license": "CC-BY-SA-4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "sourceSha256": "5b13f82ce7faaa43887531901969fc25acc4a9042a9533d511a4cd71d040f0d2",
+      "textureSha256": "63908b77329051db8e4ceb27a3944821f552a7e2ef2f77773d98e652afbda87b",
+      "bytes": 1342108,
+      "sha256": "5a4ec30af66e861e294b872e5f209f5a167763e911c9e79d58a490c5794e8b50",
+      "bones": 39,
+      "normalizedLength": 3.1,
+      "animations": [
+        "Idle",
+        "Walk",
+        "Attack",
+        "Death"
+      ],
+      "modifications": "Embedded original PNG; PBR material; metre/axis normalization; original IK sampled at 25 Hz into glTF joint TRS. Derived model retains CC BY-SA 4.0."
+    }
+  ]
+}

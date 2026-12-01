@@ -1,6 +1,6 @@
-export type MapId = 'dust-route' | 'ice-arena';
+export type MapId = 'dust-route' | 'ice-arena' | 'swarm-outpost';
 export type Vec3 = { x: number; y: number; z: number };
-export type Block = { x: number; y: number; z: number; w: number; h: number; d: number; kind: 'wall' | 'crate' | 'ice' | 'door' | 'stair' | 'platform'; solid: boolean };
+export type Block = { x: number; y: number; z: number; w: number; h: number; d: number; kind: 'wall' | 'crate' | 'ice' | 'door' | 'stair' | 'platform' | 'rock' | 'core'; solid: boolean };
 export type ArenaMap = {
   id: MapId; title: string; subtitle: string; width: number; depth: number;
   blocks: Block[]; spawns: [Vec3[], Vec3[]]; routes: Vec3[];
@@ -60,7 +60,24 @@ function ice(): ArenaMap {
   m.areas = [{name:'南侧出生点',x:0,z:14,radius:8},{name:'北侧出生点',x:0,z:-14,radius:8},{name:'中央交战区',x:0,z:0,radius:24}];
   return m;
 }
-export const MAPS: Record<MapId, ArenaMap> = { 'dust-route': dust(), 'ice-arena': ice() };
+function outpost():ArenaMap {
+  const m=arena('swarm-outpost',84,88);boundary(m);m.title='虫潮 / LAST OUTPOST';m.subtitle='合作坚守 · 守住反应堆五分钟 · 攻击精英发光弱点';
+  // Broken canyon approaches converge on three entrances to a raised firing line.
+  for(const [x,z,w,d,h] of [[-31,-29,9,10,6],[30,-31,10,8,7],[-17,-18,6,5,3.5],[18,-21,7,5,4],[-31,8,8,11,7],[31,8,8,11,7],[-26,30,8,12,8],[26,30,8,12,8]] as const)block(m,x,z,w,d,h,'rock');
+  for(const [x,w] of [[-20,10],[-7,6],[7,6],[20,10]] as const)block(m,x,3,w,1.4,1.05);
+  for(const x of [-16,16]){
+    block(m,x,12,6,8,1.8,'platform');
+    for(let i=0;i<10;i++)block(m,x,21.7-i*.6,3.4,.6,(i+1)*.18,'stair');
+    block(m,x+(x<0?-3:3),12,.4,8,.8,'wall',2.2);
+  }
+  block(m,0,21,3.8,3.8,3.2,'core');
+  for(const x of [-7,7])block(m,x,21,1.8,1.4,1,'crate');
+  block(m,-11,33,12,5,4);block(m,11,33,12,5,4);
+  m.spawns=[Array.from({length:5},(_,i)=>p(-12+i*6,12)),Array.from({length:5},(_,i)=>p(-12+i*6,27))];
+  m.routes=[p(-12,8),p(0,8),p(12,8),p(-22,-3),p(22,-3),p(-7,18),p(7,18),p(-16,12,1.8),p(16,12,1.8)];
+  m.areas=[{name:'反应堆',x:0,z:21,radius:5},{name:'补给站',x:-7,z:21,radius:4},{name:'补给站',x:7,z:21,radius:4},{name:'前沿防线',x:0,z:7,radius:25},{name:'虫群峡谷',x:0,z:-24,radius:35}];return m;
+}
+export const MAPS: Record<MapId, ArenaMap> = { 'dust-route': dust(), 'ice-arena': ice(), 'swarm-outpost':outpost() };
 export function areaName(map: ArenaMap, pos: Vec3): string {
   return map.areas.find(a=>Math.hypot(pos.x-a.x,pos.z-a.z)<a.radius)?.name ?? '连接通道';
 }

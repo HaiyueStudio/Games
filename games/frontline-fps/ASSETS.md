@@ -27,6 +27,10 @@
 
 `assets/ui/hud-icons.png` 使用内置 `image_gen` 生成，是医疗十字与护甲盾牌的透明 RGBA 图集。原图保留透明通道，运行时通过原生 `GuiImage` 的 UV 区域取样并着色。完整提示词、尺寸、文件大小、SHA256 和取样范围记录在 `assets/ui/provenance.json`，不依赖外部图片服务。
 
+## 闪光弹与烟雾弹
+
+两种罐体使用引擎圆柱与立方体几何构建，通过颜色和标识带区分。烟雾使用代码生成的透明纹理及有上限的公告板池，致盲和烟雾内部遮挡通过引擎 GUI 绘制。`flashbang.wav`、`smoke.wav` 为原创确定性合成音效，与其他声音一起记录在 `assets/audio/provenance.json`，没有引入额外的第三方模型或录音。
+
 ## de_dust2
 
 - [JackKruger/cssMapExtraction](https://github.com/JackKruger/cssMapExtraction) 提供 Source/VBSP v20 提取与 JSON 转换流水线，含实体、几何、纹理中间数据及导航网格 v9/v16 支持。README 列出的 `de_dust2` 输入实际来自 CS:S 的 **de_dust2_unlimited**，不能把它当成某一版官方 Dust2 的精确几何。仓库的输入来源另有 `source/<map>/SOURCE.md` 记录。没有据此确认原地图和贴图能在本项目中自由分发，因此未复制其资产。
@@ -48,3 +52,12 @@
 2. 使用有权使用的地图输入：GoldSrc BSP v30 + 所需 WAD，Source BSP v20 + 材质/纹理与 NAV，或者来源许可明确的 GLB + 碰撞和出生点数据。
 3. 在 Engine/Extensions 层实现可复用导入能力；转换保留实体、坐标、贴图、碰撞 hull、楼梯/坡道和导航高度。游戏层只负责地图选择与规则。当前地图声明 `maps/maps.ts` 包含原创方块碰撞、出生点、AI 路线和区域标注，不是通用 BSP 替代格式。
 4. 完成几何与碰撞逐区对照、出生点及路线连通测试，再更新游戏清单、资产许可和浏览器截图。本提交没有原版 BSP 导入和原图二进制。
+
+## 虫群模型与原创前哨
+
+- `models/swarm-spider.glb`：Guillaume “GuieA_7” Englert，[Spider (3D)](https://opengameart.org/node/77428)，原模型 758 个三角形、512×512 贴图。
+- `models/swarm-scorpion.glb`：同一作者的 [Scorpion (3D)](https://opengameart.org/content/scorpion-3d)，原模型 1544 个三角形、1024×512 贴图。
+
+两者原作与转换后的模型均按 **CC BY-SA 4.0** 提供，具体署名、改动说明、许可链接保留在 `models/LICENSE-Swarm.txt`；不属于前面 CC0 人物/枪械资产。`scripts/prepare-frontline-swarm.py` 用 Blender 读取原 BLEND，按 25 Hz 采样 IK 骨骼姿态，转换坐标和单位，并嵌入原贴图、Idle/Walk/Attack/Death 动画。转换过程固定原始文件 SHA256，输出大小与哈希记录在 `swarm-provenance.json`。
+
+前哨地图、峡谷、设施、精英发光弱点和玩法为本项目原创；没有使用电影《星河舰队》的提取素材。

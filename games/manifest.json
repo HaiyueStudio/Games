@@ -91,11 +91,17 @@
         "frontline-fps/assets/audio/hurt.wav",
         "frontline-fps/assets/audio/explosion.wav",
         "frontline-fps/assets/audio/reload.wav",
+        "frontline-fps/assets/audio/flashbang.wav",
+        "frontline-fps/assets/audio/smoke.wav",
         "frontline-fps/assets/audio/provenance.json",
         "frontline-fps/assets/ui/hud-icons.png",
         "frontline-fps/assets/ui/provenance.json",
         "frontline-fps/assets/models/soldier.glb",
-        "frontline-fps/assets/models/LICENSE-Models.txt"
+        "frontline-fps/assets/models/LICENSE-Models.txt",
+        "frontline-fps/assets/models/swarm-spider.glb",
+        "frontline-fps/assets/models/swarm-scorpion.glb",
+        "frontline-fps/assets/models/LICENSE-Swarm.txt",
+        "frontline-fps/assets/swarm-provenance.json"
       ],
       "screenshot": {
         "required": false,

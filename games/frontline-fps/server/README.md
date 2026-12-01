@@ -1,6 +1,6 @@
 # Frontline FPS 联机服务器
 
-技术栈为 **Node.js 24 + TypeScript + ws**。使用原生 HTTP 提供健康检查、房间列表和静态游戏资源，WebSocket 承载对战协议。服务器打包约 80KB 的规则与导航代码，运行时仅依赖 `ws`，不需要浏览器、WebGPU、模型渲染或数据库。
+技术栈为 **Node.js 24 + TypeScript + ws**。使用原生 HTTP 提供健康检查、房间列表和静态游戏资源，WebSocket 承载对战协议。服务器单独打包规则与导航代码，运行时仅依赖 `ws`，不需要浏览器、WebGPU、模型渲染或数据库。
 
 选择这套技术是为了直接复用本游戏的确定性规则、地图碰撞和 Haiyue NavMesh。浏览器与服务器使用同一个移动函数，便于预测后按服务器结果校正；房间、连接与部署保持独立，可以迁移到普通 Linux 主机。`ws` 的服务端 API 见[官方文档](https://github.com/websockets/ws/blob/master/doc/ws.md)。
 
@@ -27,7 +27,7 @@ http://localhost:8787/games/frontline-fps/index.html?online=1&room=FRIENDS&name=
 
 ## 服务端行为
 
-- 每房间 10 个席位，自动平衡双方真人数量；空余席位由 AI 填充。
+- 每房间 10 个席位，团队模式自动平衡双方真人数量，虫潮模式全员合作；空余席位由 AI 填充。
 - 以固定 **60Hz** 执行规则，按 **20Hz** 广播紧凑 JSON 状态。命中、伤害、血量、弹药、手雷、重生和胜负全部由服务器计算。
 - 输入绑定当前 WebSocket 的席位，客户端不能上传位置、血量、比分或指定其他角色。序列号去重、移动量限幅；每模拟步合并待处理输入，采用最新的连续控制状态并保留开火、投雷等动作，每名角色仍只执行一次移动，避免短暂积压导致错误断开或旧动作延迟执行。
 - 客户端预测自身移动，收到确认序号后重放尚未确认的输入；其他角色插值显示。当前没有命中回溯或延迟补偿。
@@ -71,13 +71,13 @@ HTTP 接口：
 
 ## 外部 AI 协议
 
-协议版本 1，文本 JSON。每个 WebSocket 只能控制自己的一个席位。通过创建多个连接，可以让外部智能体与真人、内置 AI 同场对战。
+协议版本 3，文本 JSON。每个 WebSocket 只能控制自己的一个席位。通过创建多个连接，可以让外部智能体与真人、内置 AI 同场对战。
 
 ```js
 // Node 客户端：import WebSocket from 'ws';
 const socket = new WebSocket('ws://localhost:8787/ws');
 socket.onopen = () => socket.send(JSON.stringify({
-  type: 'join', version: 1, room: 'AGENTS', name: 'BOT-1', map: 'ice-arena',
+  type: 'join', version: 3, room: 'AGENTS', name: 'BOT-1', map: 'ice-arena',
 }));
 let sequence = 0;
 // 收到 welcome 得到 playerId 和 token；收到 state 读取观测。
@@ -104,3 +104,7 @@ npm run server:verify
 ```
 
 单元与真实 WebSocket 测试检查协议、输入权限、重连、AI 补位、空房回收、席位平衡和服务容量。浏览器验证启动两个独立 Chrome 实例，检查同房移动、换枪、射击、装弹、手雷、单人暂停、AI 接管和重连，输出 `artifacts/frontline-network/`。同步测试会暂时保护测试真人，避免 AI 击杀干扰按键和协议断言；它不是性能基准。
+
+输入可设置 `grenadeKind: "he" | "flash" | "smoke"`，`grenade: true` 投掷。快照包含持续烟雾 `smokes` 及每个角色的道具库存、当前种类与致盲状态；这些状态由服务器计算，客户端不能设置致盲时间、伤害或库存。v1/v2 客户端会收到版本不一致错误。
+
+`map: "swarm-outpost"` 创建合作坚守房间。所有席位属于守军阵营，空位仍由 AI 补齐。v3 状态的 `swarm` 字段包含反应堆耐久、波次、累计击杀及紧凑敌人数组；不发送导航路径、控制器寻路状态等服务端细节。虫潮生成、精英弱点/装甲伤害、补给与胜负均由服务器判定，中途加入和重连恢复当前防守进度。

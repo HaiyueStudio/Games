@@ -5,6 +5,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 const hook=registerHooks({resolve(specifier,context,next){return next(/\/(frontline-fps|session)\//.test(context.parentURL??'')&&specifier.startsWith('.')&&!/\.[a-z]+$/i.test(specifier)?`${specifier}.ts`:specifier,context);}});
 const {createMatch,tick,moveFighter,grounded,STEP,WEAPONS,eye,visible,obstructed,rayBox}=await import('../frontline-fps/rules/model.ts');
+const {GRENADE_TYPES,SMOKE_SECONDS,MAX_SMOKES,smokeObscuration,flashOpacity}=await import('../frontline-fps/rules/utilities.ts');
+const {UtilityEffects}=await import('../frontline-fps/rendering/UtilityEffects.ts');
+const {swarmDifficulty,spawnBug,raySwarm,weakPoint,hurtBug,MAX_SWARM_ENEMIES,MAX_SWARM_ELITES}=await import('../frontline-fps/rules/swarm.ts');
 const {MAPS}=await import('../frontline-fps/maps/maps.ts');
 const {isPreferences}=await import('../frontline-fps/rules/preferences.ts');
 const {instantiateModel}=await import('../frontline-fps/rendering/modelInstances.ts');
@@ -20,6 +23,84 @@ const {loadGltfModel,disposeGltfModel,applyGltfAnimationClip}=await import('@hai
 function controlled(map='ice-arena',teamSize=1){const m=createMatch(map,42,teamSize);m.phase='playing';for(const p of m.fighters){p.controller='external';p.protection=0;}return m;}
 function step(m,n,commands=new Map()){for(let i=0;i<n;i++)tick(m,commands);}
 function duel(m){const a=m.fighters[0],b=m.fighters.at(-1);a.pos={x:0,y:0,z:10};a.yaw=0;b.pos={x:0,y:0,z:4};b.yaw=Math.PI;return [a,b];}
+
+test('the outpost is cooperative, preserves the full five-minute objective, and cannot win by the PvP kill goal',()=>{
+  const m=controlled('swarm-outpost',5);assert.equal(m.mode,'swarm');assert.equal(m.fighters.length,10);assert.ok(m.fighters.every(p=>p.team===0));assert.equal(m.remaining,300);assert.equal(m.swarm.paths.length,6);assert.ok(m.swarm.paths.every(p=>p.length>1));
+  m.scores[0]=100;m.swarm.nextSpawn=m.swarm.nextElite=1000;tick(m);assert.equal(m.phase,'playing');
+  m.time=300-STEP;m.remaining=STEP;tick(m);assert.equal(m.phase,'finished');assert.equal(m.winner,0);assert.ok(m.swarm.core.hp>0);
+});
+test('the swarm director ramps up batches, cadence and capacity, introduces elites and remains bounded',()=>{
+  const early=swarmDifficulty(0),late=swarmDifficulty(270);assert.ok(late.batch>early.batch&&late.interval<early.interval&&late.cap>early.cap);
+  const m=controlled('swarm-outpost');m.swarm.nextSpawn=0;tick(m);assert.equal(m.swarm.spawned,1);assert.equal(m.swarm.enemies[0].kind,'crawler');
+  m.time=270;m.swarm.nextSpawn=m.swarm.nextElite=0;tick(m);assert.ok(m.swarm.enemies.some(e=>e.kind==='elite'));assert.ok(m.swarm.spawned>=5);
+  for(let i=0;i<100;i++)spawnBug(m,i%3===0?'elite':'crawler',i%6);assert.equal(m.swarm.enemies.length,MAX_SWARM_ENEMIES);assert.equal(m.swarm.enemies.filter(e=>e.kind==='elite').length,MAX_SWARM_ELITES);
+});
+test('actual hitscan distinguishes the visible elite weak sac from armor, while walls still stop both',()=>{
+  const m=controlled('swarm-outpost'),p=m.fighters[0],e=spawnBug(m,'elite',0);e.pos={x:0,y:0,z:0};e.yaw=Math.PI;e.age=2;p.pos={x:0,y:0,z:11};p.yaw=0;p.weapon='sniper';p.protection=100;
+  const weak=weakPoint(e).pos;p.pitch=Math.atan2(weak.y-eye(p).y,p.pos.z-weak.z);const before=e.hp;tick(m,new Map([[0,{fire:true}]]));const weakDamage=before-e.hp;assert.ok(weakDamage>250);assert.ok(m.events.some(e=>e.kind==='hit'&&e.enemy!==undefined&&e.weakpoint));
+  e.pos={x:0,y:0,z:0};e.yaw=Math.PI;e.hp=e.maxHp;p.cooldown=0;p.recoil=0;p.pitch=Math.atan2(.5-eye(p).y,11);tick(m,new Map([[0,{fire:true}]]));const armorDamage=e.maxHp-e.hp;assert.ok(armorDamage>0&&weakDamage>armorDamage*20);
+  e.hp=e.maxHp;p.cooldown=0;m.map={...m.map,blocks:[{x:0,y:2,z:5,w:8,h:4,d:.5,kind:'wall',solid:true}]};tick(m,new Map([[0,{fire:true}]]));assert.equal(e.hp,e.maxHp);
+});
+test('insects damage the reactor, cause a loss at zero durability and stop with the paused simulation',()=>{
+  const m=controlled('swarm-outpost');for(const p of m.fighters)p.pos={x:35,y:0,z:35};const e=spawnBug(m,'elite',0);e.pos={x:0,y:0,z:17};m.swarm.core.hp=1;tick(m);assert.equal(m.phase,'finished');assert.equal(m.winner,1);assert.equal(m.swarm.core.hp,0);
+  const n=controlled('swarm-outpost');spawnBug(n,'crawler');n.phase='paused';const before=JSON.stringify({...n,nav:null});step(n,180);assert.equal(JSON.stringify({...n,nav:null}),before);
+});
+test('outpost supply stations replenish bounded ammunition and medical supplies on a cooldown',()=>{
+  const m=controlled('swarm-outpost'),p=m.fighters[0];p.pos={x:7,y:0,z:18.8};p.hp=20;p.armor=0;p.ammo.rifle.reserve=0;p.grenades=0;p.smokeGrenades=0;m.time=25;tick(m);assert.equal(p.ammo.rifle.reserve,120);assert.equal(p.hp,50);assert.equal(p.armor,20);assert.equal(p.grenades,1);assert.equal(p.smokeGrenades,1);
+  p.ammo.rifle.reserve=3;tick(m);assert.equal(p.ammo.rifle.reserve,3);step(m,1200);assert.equal(p.ammo.rifle.reserve,120);assert.ok(p.hp<=100&&p.armor<=50&&p.grenades<=2);
+});
+test('converted creature assets retain attribution, texture/animation data and independent animated skin palettes',async()=>{
+  const base=new URL('../frontline-fps/assets/',import.meta.url),provenance=JSON.parse(readFileSync(new URL('swarm-provenance.json',base)));assert.equal(provenance.files.length,2);
+  assert.match(readFileSync(new URL('models/LICENSE-Swarm.txt',base),'utf8'),/Guillaume.*GuieA_7/);
+  for(const file of provenance.files){
+    const bytes=readFileSync(new URL(file.path,base));assert.equal(createHash('sha256').update(bytes).digest('hex'),file.sha256);assert.equal(file.license,'CC-BY-SA-4.0');const json=JSON.parse(bytes.toString('utf8',20,20+bytes.readUInt32LE(12)));assert.deepEqual(json.animations.map(a=>a.name),['Idle','Walk','Attack','Death']);assert.ok(json.images[0].bufferView>=0&&json.skins[0].joints.length>20);
+    const url='data:model/gltf-binary;base64,'+bytes.toString('base64'),a=await loadGltfModel(url,{assetManager:null});let b;
+    try{b=await loadGltfModel(url,{assetManager:null});const geometries=root=>[...(root.getComponent(Mesh3D)?[root.getComponent(Mesh3D).geometry]:[]),...root.children.flatMap(geometries)],ga=geometries(a.root),gb=geometries(b.root),digest=g=>createHash('sha256').update(Buffer.from(g.skinning.jointMatrices.buffer)).digest('hex');assert.ok(ga.length>0&&ga.every(g=>g.skinning));const original=gb.map(digest);applyGltfAnimationClip(a.animationClips.find(c=>c.name==='Walk'),.24);assert.ok(ga.some((g,i)=>digest(g)!==original[i]));assert.deepEqual(gb.map(digest),original);assert.ok(ga.every(g=>g.skinning.jointMatrices.every(Number.isFinite)));}finally{disposeGltfModel(a);if(b)disposeGltfModel(b);}
+  }
+});
+
+test('utility selection consumes the correct finite inventory and shares a throw cooldown',()=>{
+  const m=controlled(),p=m.fighters[0];
+  tick(m,new Map([[0,{grenadeKind:'flash',grenade:true}]]));assert.equal(p.flashbangs,1);assert.equal(p.grenades,2);assert.equal(m.grenades[0].kind,'flash');
+  tick(m,new Map([[0,{grenadeKind:'smoke',grenade:true}]]));assert.equal(p.smokeGrenades,1);assert.equal(m.grenades.length,1);
+  p.grenadeCooldown=0;tick(m,new Map([[0,{grenade:true}]]));assert.equal(m.grenades[1].kind,'smoke');assert.equal(p.smokeGrenades,0);
+  p.grenadeCooldown=0;tick(m,new Map([[0,{grenade:true}]]));assert.equal(m.grenades.length,2);
+});
+
+test('flashbangs blind both teams and their owner; facing, walls, recovery and respawn affect exposure without damage',()=>{
+  const m=controlled(),[a,b]=duel(m);a.armor=b.armor=0;
+  const burst=()=>{m.grenades.push({id:++m.serial,owner:a.id,kind:'flash',pos:{x:0,y:1.57,z:6},vel:{x:0,y:0,z:0},fuse:.001});tick(m);};
+  burst();assert.ok(a.flash>4&&b.flash>4);assert.equal(flashOpacity(a),1);assert.equal(a.hp,100);assert.equal(b.hp,100);assert.equal(m.blasts.length,0);assert.equal(m.events.at(-1).kind,'flashbang');
+  a.flash=a.flashStrength=0;a.yaw=Math.PI;burst();assert.ok(a.flash>0&&a.flash<1);assert.ok(flashOpacity(a)<.2);
+  a.flash=a.flashStrength=0;a.yaw=0;m.map={...m.map,blocks:[{x:0,y:2.5,z:8,w:6,h:5,d:.3,solid:true,kind:'wall'}]};burst();assert.equal(a.flash,0);
+  step(m,300);assert.equal(flashOpacity(b),0);a.alive=false;a.respawn=0;a.flash=3;a.flashStrength=1;a.flashbangs=0;a.smokeGrenades=0;tick(m);assert.equal(a.flash,0);assert.equal(a.flashbangs,2);assert.equal(a.smokeGrenades,1);
+});
+
+test('smoke grows, obscures intersecting sight lines and the interior, blocks AI targeting but permits bullets, then expires',()=>{
+  const m=controlled(),[a,b]=duel(m);a.controller='ai';a.think=1;a.target=b.id;a.reaction=0;
+  m.smokes.push({id:1,pos:{x:0,y:.1,z:7},age:1.3});
+  assert.ok(smokeObscuration(m,eye(a),eye(b))>.99);
+  assert.equal(smokeObscuration(m,{x:10,y:1.5,z:10},{x:10,y:1.5,z:0}),0);
+  assert.equal(smokeObscuration(m,{x:0,y:9,z:10},{x:0,y:9,z:0}),0);
+  assert.ok(smokeObscuration(m,{x:0,y:1.5,z:7},{x:0,y:1.5,z:8})>.8);
+  tick(m);assert.equal(a.ammo.rifle.clip,30,'AI cannot aim/fire through opaque smoke');
+  a.controller='external';a.yaw=0;tick(m,new Map([[a.id,{fire:true}]]));assert.ok(b.hp<100,'smoke is concealment and does not stop bullets');
+  m.smokes[0].age=SMOKE_SECONDS-.001;tick(m);assert.equal(m.smokes.length,0);
+  a.cooldown=0;a.controller='ai';a.target=b.id;a.reaction=0;a.think=1;tick(m);assert.equal(a.ammo.rifle.clip,28,'AI sees the target after the cloud expires');
+});
+
+test('smoke deployment is nonlethal, bounded and frozen with flash countdowns while paused',()=>{
+  const m=controlled(),p=m.fighters[0];
+  for(let i=0;i<MAX_SMOKES+3;i++)m.grenades.push({id:++m.serial,owner:p.id,kind:'smoke',pos:{...p.pos,y:1},vel:{x:0,y:0,z:0},fuse:.001});
+  tick(m);assert.equal(m.smokes.length,MAX_SMOKES);assert.equal(m.grenades.length,0);assert.equal(p.hp,100);p.flash=2;p.flashStrength=1;m.phase='paused';const before=JSON.stringify(m.smokes);step(m,180);assert.equal(JSON.stringify(m.smokes),before);assert.equal(p.flash,2);
+});
+
+test('persistent utility rendering uses bounded reusable slots and clears on reset/dispose',()=>{
+  const entities=[],effects=new UtilityEffects({add:e=>entities.push(e)}),m=controlled();
+  m.smokes=Array.from({length:MAX_SMOKES},(_,i)=>({id:i,pos:{x:i,y:.1,z:0},age:2}));effects.sync(m,0,0);assert.equal(effects.snapshot().clouds,MAX_SMOKES);assert.equal(effects.snapshot().sprites,MAX_SMOKES*48);
+  for(let i=0;i<30;i++)effects.receive({kind:'flashbang',actor:0,pos:{x:0,y:1,z:0}},0);effects.sync(m,0,0);assert.equal(effects.snapshot().flashes,6);
+  effects.reset();assert.equal(effects.snapshot().sprites,0);assert.equal(effects.snapshot().flashes,0);effects.dispose();effects.dispose();assert.ok(entities.every(e=>e.disabled));
+});
 
 test('maps expose clear provenance labels, safe spawns and engine NavMesh routes',()=>{
   for(const map of Object.values(MAPS)){

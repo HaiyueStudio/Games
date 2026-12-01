@@ -1,11 +1,12 @@
+import { encodeSwarm } from '../network/swarm';
 import { randomBytes } from 'node:crypto';
 import { createMatch, tick, STEP, type Match, type Command } from '../rules/model';
 import type { MapId } from '../maps/maps';
-import { encodeFighter, INPUT_TTL_MS, ProtocolError, RECONNECT_GRACE_MS, type JoinRequest, type StateFrame, type ServerMessage } from '../network/protocol';
+import { encodeFighter, PROTOCOL_VERSION, INPUT_TTL_MS, ProtocolError, RECONNECT_GRACE_MS, type JoinRequest, type StateFrame, type ServerMessage } from '../network/protocol';
 
 export type Peer={send(message:ServerMessage):void;close(code:number,reason:string):void};
 type Seat={token:string;id:number;name:string;peer:Peer|null;expires:number;received:number;ack:number;eventCursor:number;queue:{seq:number;command:Command}[];held:Command;lastInput:number;ai:boolean;paused:boolean};
-const heldCommand=(c:Command):Command=>{const result={...c};delete result.grenade;delete result.jump;delete result.reload;delete result.weapon;return result;};
+const heldCommand=(c:Command):Command=>{const result={...c};delete result.grenade;delete result.jump;delete result.reload;delete result.weapon;delete result.grenadeKind;return result;};
 export class Room {
   readonly id:string;readonly map:MapId;private seed:number;private now:()=>number;
   match:Match;
@@ -28,7 +29,7 @@ export class Room {
       seat={token:randomBytes(24).toString('base64url'),id:fighter.id,name:request.name,peer:null,expires:0,received:0,ack:0,eventCursor:this.eventSerial,queue:[],held:{},lastInput:0,ai:false,paused:false};this.seats.set(seat.token,seat);
     }
     seat.peer=peer;seat.paused=false;seat.expires=0;seat.queue=[];seat.held={};seat.received=seat.ack;seat.eventCursor=this.eventSerial;seat.lastInput=0;this.emptySince=null;this.resetController(seat);this.syncPause();
-    peer.send({type:'welcome',version:1,room:this.id,playerId:seat.id,token:seat.token,tickHz:60,snapshotHz:20});peer.send(this.frame(seat));return {token:seat.token,id:seat.id};
+    peer.send({type:'welcome',version:PROTOCOL_VERSION,room:this.id,playerId:seat.id,token:seat.token,tickHz:60,snapshotHz:20});peer.send(this.frame(seat));return {token:seat.token,id:seat.id};
   }
   input(token:string,peer:Peer,seq:number,command:Command):void {
     const s=this.owned(token,peer);if(seq<=s.received)return;
@@ -62,7 +63,7 @@ export class Room {
       const queued=s.queue.splice(0),next=queued.at(-1);
       if(next){
         s.ack=next.seq;s.held=heldCommand(next.command);const command={...next.command};
-        for(const entry of queued){for(const action of ['fire','grenade','jump','reload'] as const)if(entry.command[action])command[action]=true;if(entry.command.weapon)command.weapon=entry.command.weapon;}
+        for(const entry of queued){for(const action of ['fire','grenade','jump','reload'] as const)if(entry.command[action])command[action]=true;if(entry.command.weapon)command.weapon=entry.command.weapon;if(entry.command.grenadeKind)command.grenadeKind=entry.command.grenadeKind;}
         commands.set(s.id,command);
       }
       else commands.set(s.id,this.now()-s.lastInput<=INPUT_TTL_MS?s.held:{});
@@ -75,8 +76,8 @@ export class Room {
     if(this.match.phase==='finished')this.finishedAt=this.now();
   }
   frame(seat?:Seat):StateFrame {
-    const m=this.match;return {type:'state',version:1,room:this.id,epoch:this.epoch,tick:this.tickNumber,ack:seat?.ack??0,map:m.map.id,time:m.time,remaining:m.remaining,phase:m.phase==='finished'?'finished':'playing',paused:m.phase==='paused',scores:[...m.scores],winner:m.winner,players:this.players,goal:m.goal,
-      fighters:m.fighters.map(encodeFighter),grenades:m.grenades,traces:m.traces,blasts:m.blasts,feed:m.feed,events:this.events,nextRoundIn:this.finishedAt===null?0:Math.max(0,10-(this.now()-this.finishedAt)/1000)};
+    const m=this.match;return {type:'state',version:PROTOCOL_VERSION,room:this.id,epoch:this.epoch,tick:this.tickNumber,ack:seat?.ack??0,map:m.map.id,time:m.time,remaining:m.remaining,phase:m.phase==='finished'?'finished':'playing',paused:m.phase==='paused',scores:[...m.scores],winner:m.winner,players:this.players,goal:m.goal,
+      fighters:m.fighters.map(encodeFighter),swarm:encodeSwarm(m.swarm),grenades:m.grenades,smokes:m.smokes,traces:m.traces,blasts:m.blasts,feed:m.feed,events:this.events,nextRoundIn:this.finishedAt===null?0:Math.max(0,10-(this.now()-this.finishedAt)/1000)};
   }
   broadcast():void {const base=this.frame();for(const s of this.seats.values())if(s.peer){s.peer.send({...base,ack:s.ack,events:base.events.filter(e=>e.id>s.eventCursor)});s.eventCursor=this.eventSerial;}}
   close():void {for(const s of this.seats.values()){s.peer?.send({type:'shutdown',message:'Server restarting. Reconnect shortly.'});s.peer?.close(1012,'Server restarting');}this.seats.clear();}

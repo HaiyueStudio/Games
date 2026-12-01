@@ -1,6 +1,7 @@
 import { createMatch, moveFighter, STEP, type Match, type Command, type Controller, type CombatEvent } from '../rules/model';
+import { decodeSwarm } from './swarm';
 import type { MapId } from '../maps/maps';
-import { decodeFighter, isStateFrame, parseCommand, playerName, roomCode, type StateFrame, type ClientMessage } from './protocol';
+import { PROTOCOL_VERSION, decodeFighter, isStateFrame, parseCommand, playerName, roomCode, type StateFrame, type ClientMessage } from './protocol';
 
 export type ConnectionOptions={url:string;room:string;name:string;map:MapId};
 export type ConnectionStatus={active:boolean;connected:boolean;state:'offline'|'connecting'|'connected'|'reconnecting'|'error';message:string;room:string;playerId:number;players:number;roomPaused:boolean;ping:number;pending:number;epoch:number;tick:number;ack:number;nextRoundIn:number};
@@ -34,7 +35,7 @@ export class NetworkClient {
     if(!this.options||!this.active)return;
     const generation=this.generation,options=this.options;this.status(this.attempt?'reconnecting':'connecting',this.attempt?'正在重新连接服务器':'正在连接服务器，首次唤醒可能需要一分钟');
     const ws=new WebSocket(options.url);this.socket=ws;
-    ws.onopen=()=>{if(generation!==this.generation)return;this.send({type:'join',version:1,room:options.room,name:options.name,map:options.map,...(this.token?{token:this.token}:{})});};
+    ws.onopen=()=>{if(generation!==this.generation)return;this.send({type:'join',version:PROTOCOL_VERSION,room:options.room,name:options.name,map:options.map,...(this.token?{token:this.token}:{})});};
     ws.onmessage=event=>{
       if(generation!==this.generation||typeof event.data!=='string')return;
       try {
@@ -42,7 +43,7 @@ export class NetworkClient {
         if(!message||typeof message!=='object')throw Error('无效的服务器消息');
         const data=message as Record<string,unknown>;
         if(data.type==='welcome'){
-          if(data.version!==1||!Number.isInteger(data.playerId)||Number(data.playerId)<0||Number(data.playerId)>9||typeof data.token!=='string')throw Error('客户端与服务器版本不一致');
+          if(data.version!==PROTOCOL_VERSION||!Number.isInteger(data.playerId)||Number(data.playerId)<0||Number(data.playerId)>9||typeof data.token!=='string')throw Error('客户端与服务器版本不一致');
           this.token=data.token;this.info.playerId=Number(data.playerId);this.latestTick=-1;this.pending=[];this.sequence=0;return;
         }
         if(data.type==='state'){
@@ -76,7 +77,7 @@ export class NetworkClient {
     const m=this.model!,id=this.playerId,wasAlive=m.fighters[id]!.alive;this.receivedAt=performance.now();this.latestTick=frame.tick;
     this.info={...this.info,players:frame.players,roomPaused:!!frame.paused,epoch:frame.epoch,tick:frame.tick,ack:frame.ack,nextRoundIn:frame.nextRoundIn};this.sequence=Math.max(this.sequence,frame.ack);
     m.time=frame.time;m.remaining=frame.remaining;m.phase=frame.phase;m.scores=frame.scores;m.winner=frame.winner;m.goal=frame.goal;
-    m.grenades=frame.grenades;m.traces=frame.traces;m.blasts=frame.blasts;m.feed=frame.feed;
+    m.swarm=decodeSwarm(frame.swarm,m.swarm);m.grenades=frame.grenades;m.smokes=frame.smokes;m.traces=frame.traces;m.blasts=frame.blasts;m.feed=frame.feed;
     for(const wire of frame.fighters){
       const p=m.fighters[wire.id]!,from={...p.pos,yaw:p.yaw,pitch:p.pitch};decodeFighter(wire,p);
       if(p.id===id){if(p.controller!=='ai')p.controller=this.localMode;continue;}

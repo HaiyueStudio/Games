@@ -5,7 +5,7 @@
   "generator": "node --experimental-strip-types scripts/generate-frontline-audio.mjs",
   "sourceFingerprints": {
     "scripts/generate-frontline-audio.mjs": "71b07a304931d9272068401eaf0f945609a6c10bacd78e95564999d339aca3a0",
-    "games/frontline-fps/audio/cues.ts": "cfa21674e80bcc28d0bf23b13efd6b9bfcf6ef863359d92d7df062ca4dd2d277"
+    "games/frontline-fps/audio/cues.ts": "3bda6487f387f54d9ea2ba0490b2c69e64151fb9a0fa63811e58e2e37d868235"
   },
   "files": [
     {
@@ -67,6 +67,24 @@
       "bytes": 28268,
       "sha256": "b557ced5f4bac5ad4c06437bc896f05ccdc28ab601f3e399c92a488f4d76f9b7",
       "duration": 0.32,
+      "sampleRate": 44100,
+      "channels": 1,
+      "bitsPerSample": 16
+    },
+    {
+      "path": "flashbang.wav",
+      "bytes": 158804,
+      "sha256": "0d0361150d70ef9ea355654afcd3bc8afc6a94b4e51b8de88681d22c4a108471",
+      "duration": 1.8,
+      "sampleRate": 44100,
+      "channels": 1,
+      "bitsPerSample": 16
+    },
+    {
+      "path": "smoke.wav",
+      "bytes": 105884,
+      "sha256": "08a506aed74a6d8e98eb8434c14a1f46fb32d4f82c8f533217f7802dae6e2518",
+      "duration": 1.2,
       "sampleRate": 44100,
       "channels": 1,
       "bitsPerSample": 16

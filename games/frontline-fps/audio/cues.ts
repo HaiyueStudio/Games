@@ -1,9 +1,9 @@
 import type { CombatEvent } from '../rules/model';
 import type { Vec3 } from '../maps/maps';
 
-export const COMBAT_CUES=['rifle','pistol','sniper','impact','hurt','explosion','reload'] as const;
+export const COMBAT_CUES=['rifle','pistol','sniper','impact','hurt','explosion','reload','flashbang','smoke'] as const;
 export type CombatCue=typeof COMBAT_CUES[number];
-export const CUE_SECONDS:Record<CombatCue,number>={rifle:.36,pistol:.28,sniper:.85,impact:.26,hurt:.32,explosion:2.2,reload:.32};
+export const CUE_SECONDS:Record<CombatCue,number>={rifle:.36,pistol:.28,sniper:.85,impact:.26,hurt:.32,explosion:2.2,reload:.32,flashbang:1.8,smoke:1.2};
 export const cuePath=(cue:CombatCue)=>`assets/audio/${cue}.wav`;
 export type CombatListener={id:number;pos:Vec3;yaw:number};
 
@@ -16,6 +16,8 @@ export function audibleEvent(event:CombatEvent,listener:CombatListener){
   if(event.kind==='shot'&&distance<110)return {cue:(event.weapon==='pistol'||event.weapon==='sniper'?event.weapon:'rifle') as CombatCue,volume:own?.85:attenuate(.7),pan:own?0:pan,priority:own?8:4};
   if(event.kind==='impact'&&distance<48)return {cue:'impact' as const,volume:attenuate(.6),pan,priority:3};
   if(event.kind==='explosion'&&distance<140)return {cue:'explosion' as const,volume:1.05/(1+distance*.065),pan,priority:9};
+  if(event.kind==='flashbang'&&distance<70)return {cue:'flashbang' as const,volume:attenuate(.75),pan,priority:8};
+  if(event.kind==='smoke'&&distance<40)return {cue:'smoke' as const,volume:attenuate(.55),pan,priority:3};
   if(event.kind==='reload'&&(own||distance<10))return {cue:'reload' as const,volume:own?.3:attenuate(.17),pan:own?0:pan,priority:2};
   return null;
 }
@@ -51,6 +53,10 @@ export function synthesizeCue(cue:CombatCue,sampleRate=44100):Float32Array {
       const debris=t>.09?high*.11*Math.exp(-(t-.09)/.6)*(Math.sin(t*83)*Math.sin(t*131)>.5?1:.08):0;
       value=attack+body+rolling+debris;
       for(const delay of [.13,.27,.46])if(t>delay)value+=low*.65*Math.exp(-(t-delay)/.3);
+    }else if(cue==='flashbang'){
+      value=high*Math.exp(-t/.012)*1.3+mid*Math.exp(-t/.035)*.8+Math.sin(t*2*Math.PI*3100)*.08*Math.exp(-t/.55)*(1-Math.exp(-t/.015));
+    }else if(cue==='smoke'){
+      value=high*.65*Math.exp(-t/.65)*(1-Math.exp(-t/.015))+mid*Math.exp(-t/.018)*.6;
     }else{
       for(const delay of [0,.075,.19])if(t>=delay){const age=t-delay;value+=(high*.55+Math.sin(age*5600)*.2)*Math.exp(-age/.012);}
     }

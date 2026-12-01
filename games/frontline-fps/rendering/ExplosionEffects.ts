@@ -13,7 +13,7 @@ function ringTexture():HTMLCanvasElement {
   const g=c.createRadialGradient(64,64,0,64,64,64);g.addColorStop(0,'rgba(255,255,255,0)');g.addColorStop(.58,'rgba(255,255,255,0)');g.addColorStop(.76,'rgba(255,255,255,.65)');g.addColorStop(.91,'rgba(255,255,255,.22)');g.addColorStop(1,'rgba(255,255,255,0)');c.fillStyle=g;c.fillRect(0,0,128,128);return image;
 }
 
-function plumeTexture(fire:boolean):HTMLCanvasElement {
+export function plumeTexture(fire:boolean):HTMLCanvasElement {
   const image=document.createElement('canvas');image.width=image.height=128;const c=image.getContext('2d')!,pixels=c.createImageData(128,128);
   for(let y=0;y<128;y++)for(let x=0;x<128;x++){
     const dx=(x-63.5)/64,dy=(y-63.5)/64,angle=Math.atan2(dy,dx),radius=Math.hypot(dx,dy);

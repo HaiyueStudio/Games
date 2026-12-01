@@ -1,0 +1,23 @@
+Swarm creature models — Creative Commons Attribution-ShareAlike 4.0 International
+
+Author: Guillaume "GuieA_7" Englert.
+
+swarm-spider.glb — Spider (3D), originally spider.blend and spider.png:
+https://opengameart.org/node/77428
+
+swarm-scorpion.glb — Scorpion (3D), originally scorpion.blend and scorpion.png:
+https://opengameart.org/content/scorpion-3d
+
+Both original assets and these adapted GLB models are licensed CC BY-SA 4.0.
+License: https://creativecommons.org/licenses/by-sa/4.0/
+Legal code: https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+HaiyueStudio modifications: converted BLEND geometry to glTF 2.0, preserved and
+embedded the original PNG textures, converted materials to PBR, normalized units
+and orientation, and sampled the original rig/IK poses into Idle, Walk, Attack
+and Death skeleton animation clips. The derived model files retain CC BY-SA 4.0.
+No endorsement by the original author is implied.
+
+Reproducible conversion: scripts/prepare-frontline-swarm.py
+Original-source and converted-file hashes: ../swarm-provenance.json
+Other game code and assets retain their respective licenses.

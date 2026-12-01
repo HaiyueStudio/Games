@@ -9,7 +9,7 @@ const {createGameServer}=await import('../frontline-fps/server/GameServer.ts');
 const {parseClientMessage,parseCommand,isStateFrame,decodeFighter,encodeFighter}=await import('../frontline-fps/network/protocol.ts');
 const {createMatch,STEP}=await import('../frontline-fps/rules/model.ts');
 const {workspaceBuildStages}=await import('../../scripts/workspace-build.mjs');hook.deregister();
-const join=(room='TEST',name='ALICE',token)=>({type:'join',version:1,room,name,map:'ice-arena',...(token?{token}:{})});
+const join=(room='TEST',name='ALICE',token)=>({type:'join',version:3,room,name,map:'ice-arena',...(token?{token}:{})});
 const peer=()=>({messages:[],closed:[],send(m){this.messages.push(structuredClone(m));},close(...args){this.closed.push(args);}});
 const wait=ms=>new Promise(done=>setTimeout(done,ms));
 async function until(fn,label){for(let n=0;n<300;n++){const v=await fn();if(v)return v;await wait(10);}throw Error(`Timeout: ${label}`);}
@@ -21,12 +21,31 @@ async function fixture(t,options={}){const server=createGameServer({port:0,host:
 
 test('protocol validates version, room names, finite controls and rejects client-owned game state',()=>{
   assert.equal(parseClientMessage(join('abc')).room,'ABC');assert.deepEqual(parseCommand({forward:99,strafe:-9,pitch:9}),{forward:1,strafe:-1,pitch:1.45});
-  for(const value of [null,[],{type:'join',...join(),version:2},{...join(),room:'../etc'},{type:'input',seq:0,command:{}},{type:'input',seq:1,command:{hp:999}},{type:'input',seq:1,command:{yaw:Infinity}},{type:'input',seq:1,command:{weapon:'constructor'}},{type:'snapshot',scores:[99,0]}])assert.throws(()=>parseClientMessage(value));
+  for(const value of [null,[],{type:'join',...join(),version:1},{...join(),room:'../etc'},{type:'input',seq:0,command:{}},{type:'input',seq:1,command:{hp:999}},{type:'input',seq:1,command:{yaw:Infinity}},{type:'input',seq:1,command:{weapon:'constructor'}},{type:'snapshot',scores:[99,0]}])assert.throws(()=>parseClientMessage(value));
 });
 test('rooms allocate opposing teams, fill unoccupied slots with bots, and retain independent identities',()=>{
   const r=new Room('A','ice-arena',42),a=peer(),b=peer(),sa=r.join(join(),a),sb=r.join(join('A','BOB'),b);
   assert.equal(sa.id,0);assert.equal(sb.id,5);assert.notEqual(sa.token,sb.token);assert.equal(r.players,2);assert.equal(r.match.fighters.filter(p=>p.controller==='ai').length,8);
   assert.equal(a.messages[0].type,'welcome');assert.ok(isStateFrame(r.frame()));assert.equal(r.frame().fighters[5].n,'BOB');
+});
+
+test('outpost rooms allocate cooperative seats, serialize real enemies without navigation internals and retain the objective on reconnect',()=>{
+  const request={...join('OUTPOST'),map:'swarm-outpost'},r=new Room('OUTPOST','swarm-outpost',42,()=>0),a=peer(),b=peer(),sa=r.join(request,a),sb=r.join({...request,name:'BOB'},b);
+  assert.notEqual(sa.id,sb.id);assert.ok(r.match.fighters.every(f=>f.team===0));for(let i=0;i<180;i++)r.advance();const frame=r.frame();assert.ok(isStateFrame(frame));assert.ok(frame.swarm.enemies.length>0);assert.ok(!JSON.stringify(frame.swarm).includes('paths'));r.match.swarm.core.hp=1500;
+  r.disconnect(sa.token,a);const c=peer();r.join({...request,token:sa.token},c);assert.equal(c.messages.at(-1).swarm.core[0],1500);assert.ok(c.messages.at(-1).swarm.enemies.length>0);assert.equal(isStateFrame({...frame,swarm:{...frame.swarm,enemies:Array(100).fill(frame.swarm.enemies[0])}}),false);
+  r.leave(sb.token,b);r.pause(sa.token,c,true);const before=JSON.stringify(r.frame().swarm);for(let i=0;i<90;i++)r.advance();assert.equal(JSON.stringify(r.frame().swarm),before);
+});
+
+test('utility inputs and authoritative flash/smoke snapshots round-trip, reconnect and freeze in a solo room',()=>{
+  const r=new Room('UTIL','ice-arena',42,()=>0),a=peer(),s=r.join(join('UTIL'),a),p=r.match.fighters[s.id];
+  assert.deepEqual(parseCommand({grenade:true,grenadeKind:'flash'}),{grenade:true,grenadeKind:'flash'});assert.throws(()=>parseCommand({grenadeKind:'constructor'}));assert.throws(()=>parseCommand({smokes:[]}));
+  r.input(s.token,a,1,{grenadeKind:'flash',grenade:true});r.input(s.token,a,2,{});r.advance();assert.equal(r.match.grenades[0].kind,'flash');assert.equal(p.flashbangs,1);assert.equal(p.grenades,2);
+  r.match.smokes.push({id:3,pos:{x:0,y:.1,z:7},age:2});p.flash=2;p.flashStrength=.8;p.utility='smoke';
+  const frame=r.frame(),copy=createMatch().fighters[0];assert.equal(isStateFrame(frame),true);decodeFighter(frame.fighters[0],copy);assert.equal(copy.flash,2);assert.equal(copy.flashStrength,.8);assert.equal(copy.utility,'smoke');assert.equal(copy.flashbangs,1);
+  assert.equal(isStateFrame({...frame,smokes:[{id:1,pos:{x:0,y:0,z:0},age:Infinity}]}),false);
+  assert.equal(isStateFrame({...frame,grenades:[{kind:'constructor'}]}),false);
+  r.pause(s.token,a,true);for(let i=0;i<90;i++)r.advance();assert.equal(r.match.smokes[0].age,2);assert.equal(p.flash,2);
+  r.disconnect(s.token,a);const b=peer();r.join(join('UTIL','ALICE',s.token),b);assert.deepEqual(b.messages.at(-1).smokes,frame.smokes);assert.equal(b.messages.at(-1).fighters[0].u[3],2);
 });
 test('authoritative simulation clamps movement, acknowledges inputs and expires held/queued actions',()=>{
   let clock=0;const r=new Room('A','ice-arena',42,()=>clock),p=peer(),s=r.join(join(),p),f=r.match.fighters[s.id];
