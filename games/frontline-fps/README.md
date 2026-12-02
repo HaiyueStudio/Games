@@ -42,7 +42,9 @@ npm run build:target -- game:frontline-fps
 
 装弹消耗有限备弹，换枪会中断当前装弹。手雷带重力、碰撞反弹和延时爆炸；爆炸距离和掩体共同决定伤害。枪口光、弹道、命中反馈及爆炸效果使用有上限的渲染池。
 
-人物使用 CC0 SWAT 正常比例骨骼模型，蓝色与沙色制服区分阵营；每名角色独立播放持枪、行走和蹲伏姿态，死亡继续使用落地倒伏效果。三把枪采用 AK-47、M1911、SVD 模型，模型比例、枪口火光与曳光起点一并校准。免费模型的作者、源文件哈希与转换方式见 `ASSETS.md`。
+人物已接入 CS HD Players Pack 的 Urban、GIGN、GSG9、SAS、VIP、Arctic、Guerilla、Leet、Terror 九种模型，分配给十个独立蒙皮角色；每名角色独立播放行走和蹲伏动画，死亡保留落地倒伏效果。三把枪采用 AK-47、M1911、SVD 模型，模型比例、枪口火光与曳光起点一并校准。MOD 原包未注明明确的再分发许可，模型不属于 CC0；原始署名、文件哈希及转换方式见 `ASSETS.md` 和 `assets/goldsrc-provenance.json`。
+
+大厅通过 Shadow DOM 挂载游戏时，宿主返回画布实际的鼠标锁定与全屏所有者，并转发文档级锁定事件。点击开始后可直接转向、射击；释放鼠标会暂停本机对局，再点击继续可重新锁定。`GAME_HOST_CASE=frontline-fps node scripts/verify-game-host.mjs` 覆盖真实大厅输入、全屏、暂停/恢复和九角色实机展示。
 
 沙城增加 1.8 米 A 区高台、1.44 米小道高台和两段实体楼梯；直接按方向键即可上下楼。T 区与 B 区有逐级升高的攀跳箱组，需要按 Space 跳上箱顶，也可从箱顶继续起跳。引擎 NavMesh 保留台阶/高台高度，AI 经楼梯到达高处；客户端预测与服务端复用同一套高度、落地和顶棚碰撞规则。
 
@@ -62,7 +64,7 @@ npm run build:target -- game:frontline-fps
 
 - **沙城 / Dust Route**：参考 Dust2 的 T/CT 出生点、B 洞、中门、A 大道与双区路线结构，采用原创简化几何。尺寸、坡度、装饰和实际交战距离不等同于原版 `de_dust2`。
 - **冰域 / Ice Arena**：参考 Iceworld 的对称竞技场、四大掩体和中央连接，采用原创几何与材质，不携带原版 `fy_iceworld` 的 BSP 或贴图。
-- 武器和手雷：已实际集成 Kenney **Blaster Kit 2.1** 的四个 CC0 GLB。其外观属于低多边形科幻风格，游戏内枪械名称表示玩法配置，并非对应 CS 原枪模型。原始许可见 [LICENSE-Kenney.txt](assets/models/LICENSE-Kenney.txt)，来源、原文件名、大小及 SHA256 见 [provenance.json](assets/provenance.json)。
+- 武器和手雷：三把枪来自 Tabasco 的 CC0 Small Arms，手雷来自 Kenney 的 CC0 Blaster Kit。来源、原文件名、大小及 SHA256 见 [provenance.json](assets/provenance.json)，许可与作者说明保留在模型目录。
 
 公开地图数据的检索结果、授权状态及精确还原所需的后续步骤见 [ASSETS.md](ASSETS.md)。本版本没有实现原版 BSP 加载器，也没有将简化地图标记为原版精确复刻。
 

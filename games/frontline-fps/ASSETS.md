@@ -4,11 +4,11 @@
 
 ## 已集成模型
 
-当前人物与枪械均采用可免费用于游戏的 CC0 资源，运行时从本地加载。角色采用正常人体比例的低多边形 SWAT，枪械采用真实枪型和钢材、胡桃木 PBR 材质；这套免费人物属于简化战术风格，不是 CS2 级别的扫描写实人物。
+当前本机人物接入下节的 CS HD Players Pack 九角色，枪械仍采用 CC0 资源。下面记录此前集成且继续保留的 CC0 SWAT 及现用枪械来源；各资源的许可分别记录，不将 MOD 人物标注为 CC0。
 
 | 本地文件 | 包内原文件 | 用途 |
 | --- | --- | --- |
-| `assets/models/soldier.glb` | Quaternius `Swat.glb` | 双方 SWAT、独立骨骼、持枪与行走/蹲伏动画 |
+| `assets/models/soldier.glb` | Quaternius `Swat.glb` | 保留的 CC0 SWAT、独立骨骼及持枪/蹲伏动画 |
 | `assets/models/rifle.glb` | Tabasco `ak47.blend` | AK-47 第一人称和角色持枪 |
 | `assets/models/pistol.glb` | Tabasco `m1911.blend` | M1911 手枪 |
 | `assets/models/sniper.glb` | Tabasco `dragunov.blend` | SVD 狙击枪 |
@@ -21,7 +21,15 @@
 
 [Kenney Blaster Kit](https://kenney.nl/assets/blaster-kit) 仍提供手雷与共用色图，原包 CC0 许可保留为 `LICENSE-Kenney.txt`。人物、枪械的来源与许可汇总在 `LICENSE-Models.txt`。场景几何与合成音效为本项目原创。
 
-另调查了 [erik90mx / Low Poly Modern Soldier](https://blendswap.com/blend/2619)，原作者同样标注 CC0；公开旧版 BLEND 存在缺失纹理和旧骨骼兼容问题，未作为运行时角色使用。没有导入 CS/Valve 游戏中提取的人物或枪械。
+另调查了 [erik90mx / Low Poly Modern Soldier](https://blendswap.com/blend/2619)，原作者同样标注 CC0；公开旧版 BLEND 存在缺失纹理和旧骨骼兼容问题，未作为运行时角色使用。
+
+## 本机接入的 CS HD 九角色
+
+来源为 [CS HD Players Pack](https://gamer-lab.com/eng/mdl_goldsrc/CS_HD_Players_Pack)，包含 urban、gign、gsg9、sas、vip、arctic、guerilla、leet、terror。页面署名为 Hybrid、Force2Concern、Laca、Djiesse、Jimmy Jim Jim、Mall_Security；原包 `Credits.doc` 原样保留在 `assets/models/goldsrc/`。
+
+`scripts/prepare-frontline-goldsrc.py` 使用本地的 MDL v10 解包结果，转换默认身体部件、原始贴图和蒙皮，修正站立/蹲伏原点、单位和朝向，导出 Idle、Walk、Run、Crouch、CrouchWalk、Jump、Death、RifleAim、RifleFire、RifleReload。原始动画速率保留，GLB 内嵌贴图；每个玩家独立加载蒙皮矩阵。三角网格保留原样，转换后的 glTF 使用根级蒙皮网格，关节层级保留全局姿态与单位转换。
+
+原包没有注明明确的再分发许可，本机接入不等于获得公开分发授权。这九个角色不属于前述 CC0 资源。`assets/models/LICENSE-GoldSrc.txt` 保留来源说明；`assets/goldsrc-provenance.json` 记录原始 MDL 与转换 GLB 的 SHA256、大小、骨骼数及动画名称。
 
 ## HUD 贴图
 

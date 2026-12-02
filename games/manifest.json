@@ -101,7 +101,19 @@
         "frontline-fps/assets/models/swarm-spider.glb",
         "frontline-fps/assets/models/swarm-scorpion.glb",
         "frontline-fps/assets/models/LICENSE-Swarm.txt",
-        "frontline-fps/assets/swarm-provenance.json"
+        "frontline-fps/assets/swarm-provenance.json",
+        "frontline-fps/assets/models/goldsrc/urban.glb",
+        "frontline-fps/assets/models/goldsrc/gign.glb",
+        "frontline-fps/assets/models/goldsrc/gsg9.glb",
+        "frontline-fps/assets/models/goldsrc/sas.glb",
+        "frontline-fps/assets/models/goldsrc/vip.glb",
+        "frontline-fps/assets/models/goldsrc/arctic.glb",
+        "frontline-fps/assets/models/goldsrc/guerilla.glb",
+        "frontline-fps/assets/models/goldsrc/leet.glb",
+        "frontline-fps/assets/models/goldsrc/terror.glb",
+        "frontline-fps/assets/goldsrc-provenance.json",
+        "frontline-fps/assets/models/LICENSE-GoldSrc.txt",
+        "frontline-fps/assets/models/goldsrc/Credits.doc"
       ],
       "screenshot": {
         "required": false,

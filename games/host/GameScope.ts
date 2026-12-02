@@ -103,7 +103,8 @@ export class GameScope {
       let entries = listeners.get(listener); if (!entries) { entries = new Map(); listeners.set(listener, entries); }
       if (entries.has(key)) return;
       const wrapped: EventListener = event => {
-        if (!scope.options.standalone && /^(?:pointer|mouse|touch|click|wheel|contextmenu|key)/.test(type) && !scope.dispatched.has(event) && !event.composedPath().includes(scope.body)) return;
+        const input = /^(?:pointer(?!lock)|mouse|touch|click|dblclick|auxclick|wheel|contextmenu|key)/.test(type);
+        if (!scope.options.standalone && input && !scope.dispatched.has(event) && !event.composedPath().includes(scope.body)) return;
         scope.invoke(listener, event);
       };
       entries.set(key, wrapped); target.addEventListener(type, wrapped, { ...config, signal });
@@ -126,6 +127,9 @@ export class GameScope {
       if (property === 'currentScript') return fakeScript;
       if (property === 'defaultView') return windowProxy;
       if (property === 'activeElement') return scope.options.mode === 'texture' ? scope.engine?.canvas ?? scope.body : scope.tree.activeElement ?? scope.body;
+      // Document retargets these owners to the outer shadow host. Games need the
+      // actual scoped canvas/element to recognize mouse capture and fullscreen.
+      if (property === 'pointerLockElement' || property === 'fullscreenElement') return Reflect.get(scope.tree, property, scope.tree);
       if (property === 'getElementById') return (id: string) => scope.tree.querySelector(`[id="${CSS.escape(id)}"]`);
       if (property === 'elementFromPoint' && scope.options.mode === 'texture') return () => scope.engine?.canvas ?? scope.body.querySelector('canvas');
       if (property === 'elementsFromPoint' && scope.options.mode === 'texture') return () => [...scope.body.querySelectorAll('canvas')];

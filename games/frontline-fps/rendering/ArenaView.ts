@@ -1,7 +1,7 @@
 import { Camera3D, CartesianTransform3D, DirectionalLight, Entity, EnvironmentLight, Mesh3D, PbrMaterial, createBox3D, createSphere3D, type Scene } from '@haiyue/engine';
 import { Transform3D } from '@haiyue/engine/components';
 import { createCylinder3D } from '@haiyue/engine/geometry';
-import { loadGltfModel, disposeGltfModel, applyGltfAnimationClip, setGltfMaterialVariant, type LoadedGltfModel } from '@haiyue/extensions/gltf';
+import { loadGltfModel, disposeGltfModel, applyGltfAnimationClip, type LoadedGltfModel } from '@haiyue/extensions/gltf';
 import { GameEngine } from '../../session/GameEngine';
 import { eye, WEAPONS, type Fighter, type Match, type WeaponId } from '../rules/model';
 import type { ArenaMap } from '../maps/maps';
@@ -9,6 +9,7 @@ import { stoneSurface } from './surfaces';
 import { instantiateModel } from './modelInstances';
 import { vec3 } from 'wgpu-matrix';
 import { SwarmView } from './SwarmView';
+import { CHARACTER_IDS, FIGHTER_CHARACTERS } from './characters';
 import { buildOutpostScenery } from './OutpostScenery';
 import { UtilityEffects } from './UtilityEffects';
 import { MAX_GRENADES } from '../rules/utilities';
@@ -84,15 +85,16 @@ export class ArenaView {
   async load(signal:AbortSignal):Promise<void>{
     await Promise.all([this.effects.load(this.engine,signal),this.utilities.load(this.engine,signal)]);if(this.disposed||signal.aborted)return;
     const ids=['rifle','pistol','sniper','grenade'] as const;
-    const results=await Promise.allSettled([...ids,...Array.from({length:10},()=> 'soldier' as const)].map(id=>loadGltfModel(new URL(`./assets/models/${id}.glb`,location.href).href,{signal,assetManager:this.engine.assetManager??null})));
+    const sources=[...ids.map(id=>`${id}.glb`),...FIGHTER_CHARACTERS.map(id=>`goldsrc/${id}.glb`)];
+    const results=await Promise.allSettled(sources.map(path=>loadGltfModel(new URL(`./assets/models/${path}`,location.href).href,{signal,assetManager:this.engine.assetManager??null})));
     results.forEach((result,i)=>{if(result.status==='fulfilled')(i<4?this.models:this.characters).push(result.value);});
     if(this.disposed||signal.aborted){for(const model of [...this.models,...this.characters])disposeGltfModel(model);this.models=[];this.characters=[];return;}
     const failure=results.find(r=>r.status==='rejected');if(failure?.status==='rejected')throw failure.reason;
     ids.forEach((id,i)=>{const model=(results[i] as PromiseFulfilledResult<LoadedGltfModel>).value;
       if(id==='grenade')return;
       const mount=this.group(`Modern ${id}`,this.gunRig.entity);mount.transform.setScale(.75,.75,.75);mount.entity.addChild(model.root);this.guns.set(id,mount.entity);
-    });this.loadedModels=5;
-    for(const character of this.characters)for(const name of ['Idle','Walk','Crouch','CrouchWalk'])if(!character.animationClips.some(c=>c.name===name))throw Error(`SWAT animation missing: ${name}`);
+    });this.loadedModels=ids.length+CHARACTER_IDS.length;
+    for(const character of this.characters)for(const name of ['Idle','Walk','Crouch','CrouchWalk'])if(!character.animationClips.some(c=>c.name===name))throw Error(`HD character animation missing: ${name}`);
     // The original GLB is instanced for world weapons. Geometry/material ownership remains with the loaded templates.
     const canGeometry=createCylinder3D({radiusTop:.10,radiusBottom:.10,height:.34,radialSegments:16});
     for(const part of this.grenades){
@@ -172,8 +174,7 @@ export class ArenaView {
     for(const actor of this.actors){actor.character.root.parent?.removeChild(actor.character.root);actor.body.entity.destroy();}this.actors=[];
     for(const p of fighters){
       const body=this.group(p.name),pose=this.group('Animated hips',body.entity),character=this.characters[p.id]!;
-      setGltfMaterialVariant(character,p.team===0?'Alpha':'Bravo');
-      const frame=this.group('CC0 SWAT',pose.entity);frame.transform.setPosition(0,-.82,0);frame.entity.addChild(character.root);
+      const frame=this.group(`CS HD ${FIGHTER_CHARACTERS[p.id]}`,pose.entity);frame.transform.setPosition(0,-.82,0);frame.entity.addChild(character.root);
       this.box('Team patch',pose.entity,[.15,.48,-.14],[.08,.08,.025],p.team===0?'#74bdff':'#ff8c7b',true);
       const gun=this.group('World weapon',pose.entity);gun.transform.setPosition(.13,.44,-.32).setScale(.85,.85,.85);
       const template=this.models[p.weapon==='rifle'?0:p.weapon==='pistol'?1:2],model=template?instantiateModel(template.root):null;if(model)gun.entity.addChild(model);
@@ -226,7 +227,7 @@ export class ArenaView {
     return {x:point[0]!,y:point[1]!,z:point[2]!};
   }
   get swarmReady(){return this.swarm.ready;}
-  async loadSwarm(signal:AbortSignal):Promise<void>{await this.swarm.load(signal);if(this.swarm.ready)this.loadedModels=7;}
+  async loadSwarm(signal:AbortSignal):Promise<void>{await this.swarm.load(signal);if(this.swarm.ready)this.loadedModels=4+CHARACTER_IDS.length+2;}
   combat(event:CombatEvent,time:number):void {this.effects.receive(event,time);this.utilities.receive(event,time);}
   get combatVisuals(){return {...this.effects.snapshot(),utilities:this.utilities.snapshot(),swarm:this.swarm.snapshot(),tracers:this.renderedTraces,firstPersonFlash:!this.gunRig.entity.disabled&&!this.flash.entity.disabled,firstPersonWeaponVisible:!this.gunRig.entity.disabled,camera:{pitch:this.cameraTransform.rotation[0],yaw:this.cameraTransform.rotation[1],fov:this.camera.fov},weaponPose:{position:Array.from(this.gunRig.transform.position),rotation:Array.from(this.gunRig.transform.rotation)},worldFlashes:this.actors.filter(a=>!a.flash.entity.disabled&&!a.body.entity.disabled).length,corpses:this.actors.filter(a=>!a.body.entity.disabled&&a.pose.transform.rotation[0]!>.01).map(a=>({name:a.body.entity.name,rotation:Array.from(a.pose.transform.rotation),hip:a.pose.transform.position[1]}))};}
   dispose():void {
@@ -237,6 +238,6 @@ export class ArenaView {
   }
   get modelInstances(){
     const count=(e:Entity):number=>Number(!!e.getComponent(Mesh3D))+e.children.reduce((n,c)=>n+count(c),0);
-    return {viewMeshes:[...this.guns.values()].map(count),worldMeshes:this.actors.map(a=>count(a.gun.entity)),grenadeMeshes:count(this.grenades[0]!.entity),characterMeshes:this.actors.map(a=>count(a.character.root)),characters:this.characters.length,animations:this.actors.map(a=>a.animation)};
+    return {viewMeshes:[...this.guns.values()].map(count),worldMeshes:this.actors.map(a=>count(a.gun.entity)),grenadeMeshes:count(this.grenades[0]!.entity),characterMeshes:this.actors.map(a=>count(a.character.root)),characters:this.characters.length,characterModels:[...FIGHTER_CHARACTERS],animations:this.actors.map(a=>a.animation)};
   }
 }

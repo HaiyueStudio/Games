@@ -107,7 +107,7 @@ function command(id:number,value:Command):void{
 function snapshot(){return {
   schemaVersion:1,mode:match.mode,swarm:match.swarm?structuredClone({...match.swarm,paths:undefined}):null,ready:!disposed&&!!hud,frames,map:match.map.id,phase:match.phase,time:match.time,remaining:match.remaining,scores:[...match.scores],winner:match.winner,viewId,
   fighters:structuredClone(match.fighters),grenades:structuredClone(match.grenades),smokes:structuredClone(match.smokes),events:structuredClone(match.events),traces:structuredClone(match.traces),
-  rendering:{loadedModels:disposed?0:view?.loadedModels??0,nativeGui:!disposed&&!!hud,instances:disposed?undefined:view?.modelInstances,combat:disposed?undefined:view?.combatVisuals},audio:audio.snapshot(),input:{fullscreen:!!document.fullscreenElement,keyboardSupported:!!keyboard,keyboardLocked,weaponsOpen:!!hud?.weaponsOpen},muted:audio.muted,errors:[...errors],network:network.snapshot(),localPlayerId:network.active?network.playerId:0,clientPaused:onlinePaused,
+  rendering:{loadedModels:disposed?0:view?.loadedModels??0,nativeGui:!disposed&&!!hud,instances:disposed?undefined:view?.modelInstances,combat:disposed?undefined:view?.combatVisuals},audio:audio.snapshot(),input:{pointerLocked:document.pointerLockElement===canvas,fullscreen:!!document.fullscreenElement,keyboardSupported:!!keyboard,keyboardLocked,weaponsOpen:!!hud?.weaponsOpen},muted:audio.muted,errors:[...errors],network:network.snapshot(),localPlayerId:network.active?network.playerId:0,clientPaused:onlinePaused,
 };}
 function dispose():void{
   if(disposed)return;disposed=true;clearInput();network.disconnect(false);life.abort();unlockPointer();disposePad();audio.dispose();view?.dispose();engine.destroy();void save.flush();
@@ -121,7 +121,7 @@ const api={snapshot,command,control,start:()=>start(false),pause,menu,map:change
   // A deterministic replay hook is deliberately limited to verification sessions.
   ...(verify?{
     freeze:()=>{engine.stop();return snapshot();},unfreeze:()=>engine.run(),
-    fixture:(kind:'target'|'wall'|'incoming'|'grenade'|'hud'|'stairs'|'boxes'|'flash'|'smoke'|'smoke-inside')=>{
+    fixture:(kind:'target'|'wall'|'incoming'|'grenade'|'hud'|'stairs'|'boxes'|'flash'|'smoke'|'smoke-inside'|'roster')=>{
       if(network.active)throw Error('Verification fixture is offline only');hud?.showWeapons(false);audio.reset();match=createMatch(kind==='stairs'||kind==='boxes'?'dust-route':'ice-arena',42);match.phase='playing';
       for(const p of match.fighters){p.controller='external';p.protection=100;}
       const p=match.fighters[0]!;p.controller='human';p.pos={x:kind==='wall'?-7:0,y:0,z:kind==='wall'?13:kind==='grenade'?12:10};p.yaw=0;p.pitch=kind==='wall'?0:kind==='grenade'?-.17:-.065;
@@ -136,7 +136,8 @@ const api={snapshot,command,control,start:()=>start(false),pause,menu,map:change
         for(const f of match.fighters){f.kills=f.id*11;f.deaths=f.id*3;}
         match.feed=[{actor:0,victim:5,weapon:'sniper',headshot:true},{actor:6,victim:2,weapon:'rifle',headshot:false},{actor:1,victim:7,weapon:'pistol',headshot:false}].map(f=>({...f,weapon:f.weapon as WeaponId,team:match.fighters[f.actor]!.team,time:0,text:`${match.fighters[f.actor]!.name} > ${match.fighters[f.victim]!.name}`}));
       }
-      viewId=0;accumulator=0;clearInput();syncLook();view?.setMap(match.map);view?.setFighters(match.fighters);return snapshot();
+      if(kind==='roster'){match.map={...match.map,blocks:[]};for(const f of match.fighters){f.controller='external';f.pos={x:(f.id-4)*1.8,y:0,z:0};f.yaw=Math.PI;f.pitch=0;}const observer=match.fighters[9]!;observer.pos={x:0,y:0,z:10.5};observer.yaw=0;observer.pitch=-.03;}
+      viewId=kind==='roster'?9:0;accumulator=0;clearInput();syncLook();view?.setMap(match.map);view?.setFighters(match.fighters);return snapshot();
     },
     swarmFixture:async(kind:'overview'|'weak'|'armor'|'horde'|'victory'|'defeat')=>{
       if(network.active)throw Error('Verification fixture is offline only');await view!.loadSwarm(life.signal);audio.reset();hud?.showWeapons(false);match=createMatch('swarm-outpost',42);match.phase='playing';

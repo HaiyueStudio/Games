@@ -1,0 +1,19 @@
+CS HD Players Pack — original MOD credits
+
+Source: https://gamer-lab.com/eng/mdl_goldsrc/CS_HD_Players_Pack
+Authors listed by the source: Hybrid, Force2Concern, Laca, Djiesse,
+Jimmy Jim Jim and Mall_Security. See goldsrc/Credits.doc for original credits.
+
+Characters: urban, gign, gsg9, sas, vip, arctic, guerilla, leet, terror.
+The original pack does not specify a redistribution license. These models
+are not CC0; their authors retain the rights in the original assets.
+Local integration does not establish permission for public redistribution.
+
+HaiyueStudio changes: GoldSrc MDL/SMD to glTF 2.0, original textures embedded,
+masked transparency preserved, original skeleton animation timing retained,
+standing and crouching hull origins rebased, units normalized to metres,
+orientation normalized to -Z forward, and ten animation clips exported.
+
+Original and converted model hashes: ../goldsrc-provenance.json
+Conversion script: scripts/prepare-frontline-goldsrc.py
+Other assets retain their respective licenses.

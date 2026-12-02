@@ -9,6 +9,7 @@ const {GRENADE_TYPES,SMOKE_SECONDS,MAX_SMOKES,smokeObscuration,flashOpacity}=awa
 const {UtilityEffects}=await import('../frontline-fps/rendering/UtilityEffects.ts');
 const {swarmDifficulty,spawnBug,raySwarm,weakPoint,hurtBug,MAX_SWARM_ENEMIES,MAX_SWARM_ELITES}=await import('../frontline-fps/rules/swarm.ts');
 const {MAPS}=await import('../frontline-fps/maps/maps.ts');
+const {CHARACTER_IDS,FIGHTER_CHARACTERS}=await import('../frontline-fps/rendering/characters.ts');
 const {isPreferences}=await import('../frontline-fps/rules/preferences.ts');
 const {instantiateModel}=await import('../frontline-fps/rendering/modelInstances.ts');
 const {crosshairRects,collapsePose,MUZZLES,sniperRecoil,scopeGeometry,explosionShake}=await import('../frontline-fps/rendering/combatVisuals.ts');
@@ -342,7 +343,26 @@ test('vendored models retain the CC0 license, source and SHA256 integrity',()=>{
     if(!asset.path.endsWith('pistol.glb')){const ys=vertices.map(p=>p[1]);assert.ok(Math.max(...ys)-Math.min(...ys)<.07,`${asset.path}: narrow barrel cap faces forward, rather than the tall butt plate`);}
   }
 });
-test('SWAT GPU skin palettes are independent between fighters, with holding and crouch clips',async()=>{
+test('nine HD character files preserve original textures, animation, provenance and independent skin palettes',async()=>{
+  const base=new URL('../frontline-fps/assets/',import.meta.url),p=JSON.parse(readFileSync(new URL('goldsrc-provenance.json',base)));
+  assert.equal(p.files.length,9);assert.equal(FIGHTER_CHARACTERS.length,10);assert.deepEqual([...new Set(FIGHTER_CHARACTERS)],CHARACTER_IDS);assert.equal(p.license,'not specified by source pack');assert.ok(readFileSync(new URL(p.credits,base)).length>10000);
+  const geometries=root=>[...(root.getComponent(Mesh3D)?[root.getComponent(Mesh3D).geometry]:[]),...root.children.flatMap(geometries)];
+  const digest=g=>createHash('sha256').update(Buffer.from(g.skinning.jointMatrices.buffer)).digest('hex');
+  for(const f of p.files){
+    const bytes=readFileSync(new URL(f.path,base));assert.equal(bytes.length,f.bytes);assert.equal(createHash('sha256').update(bytes).digest('hex'),f.sha256);
+    const j=JSON.parse(bytes.toString('utf8',20,20+bytes.readUInt32LE(12)));assert.ok(j.images.length>0&&j.images.every(i=>i.bufferView>=0));assert.ok(j.skins[0].joints.length>=20);assert.ok(j.nodes.filter(n=>'skin'in n).every(n=>!j.nodes.some(p=>p.children?.includes(j.nodes.indexOf(n)))));
+    const url='data:model/gltf-binary;base64,'+bytes.toString('base64'),a=await loadGltfModel(url,{assetManager:null});let b;
+    try{
+      for(const name of ['Idle','Walk','Run','Crouch','CrouchWalk','Jump','Death','RifleAim','RifleFire','RifleReload'])assert.ok(a.animationClips.some(c=>c.name===name),f.character+': '+name);
+      const ga=geometries(a.root);assert.ok(ga.length>0&&ga.every(g=>g.skinning));const before=ga.map(digest);
+      if(f.character==='arctic')b=await loadGltfModel(url,{assetManager:null});const gb=b?geometries(b.root):[],other=gb.map(digest);
+      applyGltfAnimationClip(a.animationClips.find(c=>c.name==='Walk'),.24);assert.ok(ga.some((g,i)=>digest(g)!==before[i]));assert.deepEqual(gb.map(digest),other);
+      applyGltfAnimationClip(a.animationClips.find(c=>c.name==='Crouch'),.1);assert.ok(ga.every(g=>g.skinning.jointMatrices.every(Number.isFinite)));
+    }finally{disposeGltfModel(a);if(b)disposeGltfModel(b);}
+  }
+});
+
+test('retained CC0 SWAT palettes remain independent for reuse in other scenes',async()=>{
   const bytes=readFileSync(new URL('../frontline-fps/assets/models/soldier.glb',import.meta.url)),url='data:model/gltf-binary;base64,'+bytes.toString('base64'),a=await loadGltfModel(url,{assetManager:null});let b;
   try{
     b=await loadGltfModel(url,{assetManager:null});assert.deepEqual(a.animationClips.map(c=>c.name),['Idle','Walk','Crouch','CrouchWalk']);assert.deepEqual(a.materialVariants,['Alpha','Bravo']);
