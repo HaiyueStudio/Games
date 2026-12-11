@@ -1,4 +1,5 @@
-import { createPuzzle, type Group, type Puzzle } from '../rules/model';
+import { areNeighbors, createPuzzle, type CutStyle, type GlassPattern, type Group, type Puzzle } from '../rules/model';
+import { isWallpaper, isSavedVideo, type WallpaperSettings, type SavedVideo } from '../media/settings';
 import { isJigsawPreferences, type JigsawPreferences } from './preferences';
 
 export interface JigsawSavedImage { dataUrl: string; width: number; height: number }
@@ -7,6 +8,11 @@ export interface JigsawSaveData extends JigsawPreferences {
   image: JigsawSavedImage;
   groups: Group[];
   moves: number;
+  cutStyle?: CutStyle;
+  glassPattern?: GlassPattern;
+  glassFused?: boolean;
+  wallpaper?: WallpaperSettings;
+  video?: SavedVideo;
 }
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -23,7 +29,13 @@ export function isJigsawSaveData(value: unknown): value is JigsawSaveData {
     || typeof image.dataUrl !== 'string' || !image.dataUrl.startsWith('data:image/png;base64,')
     || image.dataUrl.length <= 22 || image.dataUrl.length > 12 * 1024 * 1024) return false;
   const count = rows * cols;
+  if (data.cutStyle !== undefined && data.cutStyle !== 'classic' && data.cutStyle !== 'glass') return false;
+  if (data.glassPattern !== undefined && (data.cutStyle !== 'glass' || (data.glassPattern !== 'impact' && data.glassPattern !== 'impact-v2' && data.glassPattern !== 'impact-v3' && data.glassPattern !== 'voronoi'))) return false;
+  if (data.wallpaper !== undefined && !isWallpaper(data.wallpaper)) return false;
+  if (data.video !== undefined && !isSavedVideo(data.video)) return false;
+  const geometry = data.cutStyle === 'glass' ? createPuzzle(rows, cols, image.width as number / (image.height as number), allowRotation, data.seed, 'glass', data.glassPattern ?? 'voronoi') : null;
   if (!Array.isArray(data.groups) || !data.groups.length || data.groups.length > count) return false;
+  if (data.glassFused !== undefined && (typeof data.glassFused !== 'boolean' || data.cutStyle !== 'glass' || (data.glassFused && data.groups.length !== 1))) return false;
   const seen = new Set<number>(), orders = new Set<number>();
   for (const group of data.groups) {
     if (!record(group) || !integer(group.id) || !integer(group.order) || orders.has(group.order)
@@ -38,7 +50,7 @@ export function isJigsawSaveData(value: unknown): value is JigsawSaveData {
     }
     const queue = [group.id]; members.delete(group.id);
     for (const id of queue) for (const next of members) {
-      if (Math.abs(Math.floor(id / cols) - Math.floor(next / cols)) + Math.abs(id % cols - next % cols) !== 1) continue;
+      if (geometry ? !areNeighbors(geometry, id, next) : Math.abs(Math.floor(id / cols) - Math.floor(next / cols)) + Math.abs(id % cols - next % cols) !== 1) continue;
       queue.push(next); members.delete(next);
     }
     if (members.size) return false;
@@ -46,14 +58,17 @@ export function isJigsawSaveData(value: unknown): value is JigsawSaveData {
   return seen.size === count;
 }
 
-export function captureJigsawSave(puzzle: Puzzle, seed: number, image: JigsawSavedImage): JigsawSaveData {
+export function captureJigsawSave(puzzle: Puzzle, seed: number, image: JigsawSavedImage, wallpaper?: WallpaperSettings, video?: SavedVideo, glassFused = false): JigsawSaveData {
   return { rows: puzzle.rows, cols: puzzle.cols, allowRotation: puzzle.allowRotation, seed, image: { ...image },
-    groups: structuredClone(puzzle.groups), moves: puzzle.moves };
+    groups: structuredClone(puzzle.groups), moves: puzzle.moves, cutStyle: puzzle.cutStyle,
+    ...(puzzle.glassPattern ? { glassPattern: puzzle.glassPattern } : {}),
+    ...(puzzle.cutStyle === 'glass' && glassFused ? { glassFused: true } : {}),
+    ...(wallpaper ? { wallpaper: { ...wallpaper } } : {}), ...(video ? { video: { ...video } } : {}) };
 }
 
 /** Recreate cuts from the original seed; keep the saved rigid groups and their stacking order. */
 export function restoreJigsawPuzzle(saved: JigsawSaveData): Puzzle {
-  const puzzle = createPuzzle(saved.rows, saved.cols, saved.image.width / saved.image.height, saved.allowRotation, saved.seed);
+  const puzzle = createPuzzle(saved.rows, saved.cols, saved.image.width / saved.image.height, saved.allowRotation, saved.seed, saved.cutStyle ?? 'classic', saved.glassPattern ?? 'voronoi');
   puzzle.groups = structuredClone(saved.groups); puzzle.moves = saved.moves;
   return puzzle;
 }

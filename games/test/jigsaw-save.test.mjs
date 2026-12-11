@@ -12,6 +12,52 @@ const { captureJigsawSave, isJigsawSaveData, restoreJigsawPuzzle } = await impor
 const image = { width: 900, height: 600, dataUrl: 'data:image/png;base64,aGVsbG8=' };
 const fixture = () => createPuzzle(2, 3, image.width / image.height, true, 1042);
 const save = () => captureJigsawSave(fixture(), 1042, image);
+const { encodeJigsawHya, decodeJigsawHya, JIGSAW_HYA_EXTENSION } = await import('../jigsaw-puzzle/save/hya.ts');
+const { defaultWallpaper } = await import('../jigsaw-puzzle/media/settings.ts');
+const { decodeAnimationBinary } = await import('@haiyue/animation-spec');
+
+test('HYA v3 preserves dynamic media, glass cuts, settings and joined rotated progress', () => {
+  const puzzle = createPuzzle(4, 5, 1.5, true, 1042, 'glass');
+  puzzle.groups.forEach(g=>Object.assign(g,{x:50,y:60,angle:0})); snapGroup(puzzle,puzzle.groups[0],1); rotateGroup(puzzle,puzzle.groups[0],1);
+  const settings = { ...defaultWallpaper(), effect:'aurora', parallax:true, particles:true, intensity:1, speed:2 };
+  const data = captureJigsawSave(puzzle,1042,image,settings,{dataUrl:'data:video/webm;base64,aGVsbG8='});
+  assert.ok(isJigsawSaveData(data));
+  const bytes = encodeJigsawHya(data);
+  assert.equal(new DataView(bytes.buffer,bytes.byteOffset).getUint32(4,true),3,'uses the installed 0.3.0 v3 encoder');
+  assert.deepEqual(decodeJigsawHya(bytes),data);
+  assert.deepEqual(restoreJigsawPuzzle(decodeJigsawHya(bytes)),puzzle);
+  assert.throws(()=>decodeAnimationBinary(bytes.slice().buffer), 'generic players must negotiate the required wallpaper extension');
+  const old=bytes.slice(); new DataView(old.buffer).setUint32(4,2,true); assert.throws(()=>decodeJigsawHya(old));
+  const corrupt=bytes.slice(0,40); assert.throws(()=>decodeJigsawHya(corrupt));
+  assert.ok(JIGSAW_HYA_EXTENSION.endsWith('@1'));
+});
+
+test('legacy static saves still restore and malformed media or effect settings are rejected', () => {
+  const old=save(); delete old.cutStyle; assert.ok(isJigsawSaveData(old)); assert.equal(restoreJigsawPuzzle(old).cutStyle,'classic');
+  for (const mutate of [d=>{d.cutStyle='bad';},d=>{d.wallpaper={...defaultWallpaper(),speed:Infinity};},d=>{d.wallpaper={...defaultWallpaper(),effect:'arbitrary-code'};},d=>{d.video={dataUrl:'https://example.com/movie.webm'};}]) {
+    const data=save();mutate(data);assert.equal(isJigsawSaveData(data),false);assert.throws(()=>encodeJigsawHya(data));
+  }
+});
+
+test('glass saves carry their cut algorithm and old unversioned Voronoi saves retain their exact silhouette', () => {
+  const old=createPuzzle(4,5,1.5,true,1042,'glass','voronoi');
+  const legacy=captureJigsawSave(old,1042,image);delete legacy.glassPattern;
+  assert.ok(isJigsawSaveData(legacy));assert.deepEqual(restoreJigsawPuzzle(legacy),old);
+  const current=createPuzzle(4,5,1.5,true,1042,'glass'),data=captureJigsawSave(current,1042,image);
+  assert.equal(data.glassPattern,'impact-v3');assert.deepEqual(restoreJigsawPuzzle(decodeJigsawHya(encodeJigsawHya(data))),current);
+  const radial=createPuzzle(4,5,1.5,true,1042,'glass','impact');assert.deepEqual(restoreJigsawPuzzle(captureJigsawSave(radial,1042,image)),radial,'old radial cuts retain their exact outlines');
+  const refined=createPuzzle(4,5,1.5,true,1042,'glass','impact-v2');assert.deepEqual(restoreJigsawPuzzle(captureJigsawSave(refined,1042,image)),refined,'old refined cuts retain their exact outlines');
+  data.glassPattern='unknown';assert.equal(isJigsawSaveData(data),false);
+});
+
+test('HYA and autosave preserve a fused pane after it moves outside the target', () => {
+  const p=createPuzzle(4,5,1.5,false,1042,'glass');p.groups.forEach(g=>Object.assign(g,{x:0,y:0}));snapGroup(p,p.groups[0],1);p.groups[0].x=70;
+  const data=captureJigsawSave(p,1042,image,defaultWallpaper(),undefined,true);
+  assert.ok(isJigsawSaveData(data));assert.equal(data.glassFused,true);assert.deepEqual(decodeJigsawHya(encodeJigsawHya(data)),data);
+  for(const modify of [d=>{d.glassFused='yes';},d=>{d.cutStyle='classic';delete d.glassPattern;},d=>{d.groups=save().groups;}]){
+    const invalid=structuredClone(data);modify(invalid);assert.equal(isJigsawSaveData(invalid),false);
+  }
+});
 
 test('save restores identical seeded cuts, joined groups, position, rotation, stacking and moves', () => {
   const p = fixture();

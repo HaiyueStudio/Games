@@ -1,6 +1,6 @@
 # Dependency releases and historical local candidates
 
-Games now installs published npm Engine and Extensions 0.2.3, animation-spec and UI 0.2.2 with `npm ci`. `@haiyue/engine-gamepad` is an npm alias for `@haiyue/engine@0.2.3`; `@haiyue/extensions-controls` aliases `@haiyue/extensions@0.2.3`. The lockfile records the registry URLs and integrity hashes. Pages uses the same locked releases.
+Games installs published npm Engine, Extensions and animation-spec 0.3.0, and UI 0.2.2 with `npm ci`. `@haiyue/engine-gamepad` is an npm alias for `@haiyue/engine@0.3.0`; `@haiyue/extensions-controls` aliases `@haiyue/extensions@0.3.0`. The lockfile records the registry URLs and integrity hashes. Pages uses the same locked releases. HYA binary import/export uses v3; old v1/v2 binaries must be re-exported from their authoring sources with the matching new tools. HYA composition JSON documents retain their independent version.
 
 The archives below are retained historical development inputs, not the active dependencies. Their provenance and SHA-256 values are recorded in `candidates.json`. `npm run deps:local` remains an explicit development opt-in; run `npm ci` to restore the released dependencies.
 

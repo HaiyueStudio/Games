@@ -19,7 +19,7 @@ export class SokobanVictory extends GuiModal {
   private readonly level: GuiLabel;
   private readonly stats: GuiElement;
   private readonly moves: GuiLabel;
-  private readonly progress: GuiLabel;
+  private readonly progressLabel: GuiLabel;
   private readonly movesCaption: GuiLabel;
   private readonly progressCaption: GuiLabel;
   private readonly replayButton: GuiButton;
@@ -43,7 +43,7 @@ export class SokobanVictory extends GuiModal {
     this.level = label('sokoban-victory-level', '', '#dac59c');
     this.stats = this.add(new GuiElement({ pointerFilter: 'ignore', style: { backgroundColor: '#24494a', radius: 14 } }));
     this.moves = label('sokoban-victory-moves', '', '#fff0cb');
-    this.progress = label('sokoban-victory-progress', '', '#8fdbb5');
+    this.progressLabel = label('sokoban-victory-progress', '', '#8fdbb5');
     this.movesCaption = label('sokoban-victory-moves-caption', '完成步数', '#a9c8bb');
     this.progressCaption = label('sokoban-victory-progress-caption', '已完成关卡', '#a9c8bb');
     const button = (id: string, text: string, onClick: () => void, primary = false) => this.add(new GuiButton({ id, text, onClick,
@@ -59,7 +59,7 @@ export class SokobanVictory extends GuiModal {
     this.setMessage(result.name);
     this.level.setText(`第 ${result.level} / ${result.total} 关 · 整理完成`);
     this.moves.setText(String(result.moves));
-    this.progress.setText(`${result.completed} / ${result.total}`);
+    this.progressLabel.setText(`${result.completed} / ${result.total}`);
     this.nextButton.setText(result.level === result.total ? '返回选关 →' : '下一关 →');
     this.show();
   }
@@ -82,7 +82,7 @@ export class SokobanVictory extends GuiModal {
     place(this.messageLabel, 24, 178, 392, 24, 14);
     place(this.stats, 28, 214, 384, 76);
     place(this.moves, 38, 218, 172, 38, 29);
-    place(this.progress, 230, 218, 172, 38, 29);
+    place(this.progressLabel, 230, 218, 172, 38, 29);
     place(this.movesCaption, 38, 259, 172, 22, 12);
     place(this.progressCaption, 230, 259, 172, 22, 12);
     place(this.replayButton, 28, 310, 119, 48);

@@ -33,11 +33,11 @@
     "workspaces:verify-browser": "node scripts/verify-workspaces-browser.mjs"
   },
   "dependencies": {
-    "@haiyue/animation-spec": "0.2.2",
-    "@haiyue/engine": "0.2.3",
-    "@haiyue/engine-gamepad": "npm:@haiyue/engine@0.2.3",
-    "@haiyue/extensions": "0.2.3",
-    "@haiyue/extensions-controls": "npm:@haiyue/extensions@0.2.3",
+    "@haiyue/animation-spec": "0.3.0",
+    "@haiyue/engine": "0.3.0",
+    "@haiyue/engine-gamepad": "npm:@haiyue/engine@0.3.0",
+    "@haiyue/extensions": "0.3.0",
+    "@haiyue/extensions-controls": "npm:@haiyue/extensions@0.3.0",
     "@haiyue/ui": "0.2.2",
     "wgpu-matrix": "^3.0.0"
   },

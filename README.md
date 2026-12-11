@@ -150,7 +150,7 @@ See [controller mappings and verification](games/gamepad/README.md) and
 ## Local development
 
 Use Node.js 22.22.2, a compatible Node 24 (24.15+), or Node 26. Games installs published npm packages:
-Engine and Extensions **0.2.3**, animation-spec and UI **0.2.2**. Versions and integrity hashes are
+Engine, Extensions and animation-spec **0.3.0**, and UI **0.2.2**. Versions and integrity hashes are
 locked in `package-lock.json`; runtime packages no longer come from sibling repositories.
 Some tests share PNG/GPU audit helpers from `../Engine`; Pages checks out those helpers but does not build
 or install Engine/UI candidate packages:
@@ -263,7 +263,7 @@ legacy checkpoints only after a successful Engine save. Game rules, authored sha
 pixel artwork, synthesis and presentation policy remain game-owned. Existing seeded
 algorithms are retained where changing the generator would invalidate saved/replay state.
 
-The gamepad adapter uses the npm Engine 0.2.3 alias `@haiyue/engine-gamepad`;
+The gamepad adapter uses the npm Engine 0.3.0 alias `@haiyue/engine-gamepad`;
 it must not deep-import the sibling Engine source tree. Browser/native audio adapters
 that already use `OwnerSafeAudioMixer` retain their public API boundary.
 

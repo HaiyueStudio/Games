@@ -1,12 +1,116 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { arrangeGroups, createPuzzle, pieceCenter, groupCenter, puzzleBounds, rotateGroup, snapGroup, rotate } from '../jigsaw-puzzle/rules/model.ts';
+import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) { return next(/^\.{1,2}\//.test(specifier) && !/\.[a-z0-9]+$/i.test(specifier) ? `${specifier}.ts` : specifier, context); } });
+const { arrangeGroups, areNeighbors, createPuzzle, isGroupPlaced, isPuzzleComplete, placedPieces, pieceBounds, pieceCenter, groupCenter, puzzleBounds, rotateGroup, snapGroup, rotate } = await import('../jigsaw-puzzle/rules/model.ts');
 import { pieceOutline } from '../jigsaw-puzzle/rules/outline.ts';
 import { isJigsawPreferences } from '../jigsaw-puzzle/save/preferences.ts';
 
 const puzzle = (rotation = true) => createPuzzle(3, 4, 1.5, rotation, 1042);
 const group = (p, id) => p.groups.find(g => g.pieces.includes(id));
 const near = (a, b) => { assert.ok(Math.abs(a.x - b.x) < 1e-8); assert.ok(Math.abs(a.y - b.y) < 1e-8); };
+const { GlassFusion, GLASS_FUSION_SECONDS } = await import('../jigsaw-puzzle/rendering/GlassFusion.ts');
+
+test('glass cells tile the image exactly with unequal areas and reciprocal shared edges', () => {
+  for (const [rows, cols, aspect] of [[4, 5, 1.5], [12, 12, .75], [1, 12, .1], [12, 1, 10], [1, 1, 1]]) {
+    const p = createPuzzle(rows, cols, aspect, true, 1042, 'glass');
+    assert.deepEqual(p, createPuzzle(rows, cols, aspect, true, 1042, 'glass'));
+    const areas = p.pieces.map(piece => {
+      const polygon = piece.polygon;
+      assert.ok(polygon.length >= 3);
+      for (const v of polygon) assert.ok(v.x >= -p.width / 2 - 1e-6 && v.x <= p.width / 2 + 1e-6 && v.y >= -p.height / 2 - 1e-6 && v.y <= p.height / 2 + 1e-6);
+      for (const other of piece.neighbors) assert.ok(areNeighbors(p, other, piece.id));
+      return Math.abs(polygon.reduce((sum, v, i) => { const next = polygon[(i + 1) % polygon.length]; return sum + v.x * next.y - next.x * v.y; }, 0) / 2);
+    });
+    assert.ok(areas.every(area => area > 0));
+    assert.ok(Math.abs(areas.reduce((a, b) => a + b) - p.width * p.height) < p.width * p.height * 1e-8);
+    if (p.pieces.length > 1) assert.ok(Math.max(...areas) / Math.min(...areas) > 1.1);
+    p.groups.forEach(g => Object.assign(g, { x: 50, y: 100, angle: 0 }));
+    assert.equal(snapGroup(p, p.groups[0], 1), p.pieces.length - 1, 'actual shared-edge adjacency connects the entire tiling');
+    rotateGroup(p, p.groups[0], 1); arrangeGroups(p, .6);
+    const arranged = structuredClone(p); arrangeGroups(p, .6); assert.deepEqual(p, arranged);
+  }
+});
+
+test('impact cracks radiate from one seeded strike with staggered cross cracks and exact piece counts', () => {
+  for (const [rows, cols] of [[1, 1], [1, 2], [1, 7], [4, 5], [7, 7], [8, 9], [12, 12]]) {
+    const p = createPuzzle(rows, cols, 1.5, false, 1042, 'glass');
+    assert.equal(p.glassPattern, 'impact-v3'); assert.equal(p.pieces.length, rows * cols);
+    assert.ok(Math.abs(p.impact.x) < p.width * .12 && Math.abs(p.impact.y) < p.height * .12);
+    const centerPieces = p.pieces.filter(piece => piece.polygon.some(v => Math.hypot(v.x - p.impact.x, v.y - p.impact.y) < 1e-7));
+    if (p.pieces.length > 1) assert.ok(centerPieces.length >= Math.min(3, p.pieces.length));
+    if (p.pieces.length >= 20) assert.ok(centerPieces.length < p.pieces.length, 'cross cracks subdivide the outer parts of the continuous radial fan');
+    const b = piece => pieceBounds(p, piece);
+    assert.ok(p.groups.every(g => { const bounds=b(p.pieces[g.id]);return bounds.maxX+g.x < -p.width/2 || bounds.minX+g.x > p.width/2; }), 'unplaced glass starts outside the target window');
+  }
+});
+
+test('primary fractures remain continuous strike-to-rim rays after perimeter subdivision', () => {
+  const p=createPuzzle(4,5,1.5,false,1042,'glass'),rays=new Map();let radialLength=0,crossLength=0;
+  for(const piece of p.pieces)for(let i=0;i<piece.polygon.length;i++){
+    const a=piece.polygon[i],b=piece.polygon[(i+1)%piece.polygon.length],length=Math.hypot(b.x-a.x,b.y-a.y);if(length<1e-8)continue;
+    if((Math.abs(Math.abs(a.x)-p.width/2)<1e-6&&Math.abs(a.x-b.x)<1e-6)||(Math.abs(Math.abs(a.y)-p.height/2)<1e-6&&Math.abs(a.y-b.y)<1e-6))continue;
+    if(Math.abs((p.impact.x-a.x)*(b.y-a.y)-(p.impact.y-a.y)*(b.x-a.x))/length<1e-6){
+      radialLength+=length;const da=Math.hypot(a.x-p.impact.x,a.y-p.impact.y),db=Math.hypot(b.x-p.impact.x,b.y-p.impact.y),far=da>db?a:b;
+      const key=Math.atan2(far.y-p.impact.y,far.x-p.impact.x).toFixed(5),intervals=rays.get(key)??[];intervals.push([Math.min(da,db),Math.max(da,db)]);rays.set(key,intervals);
+    }else crossLength+=length;
+  }
+  assert.equal(rays.size,12,'the default puzzle has twelve clear radial main cracks');
+  assert.ok(radialLength/(radialLength+crossLength)>.7,'radial fractures dominate the internal outline');
+  for(const intervals of rays.values()){
+    intervals.sort((a,b)=>a[0]-b[0]);assert.ok(intervals[0][0]<1e-6);let reach=0;
+    for(const [start,end]of intervals){assert.ok(start<=reach+1e-6,'a main crack must not break at a cross cut');reach=Math.max(reach,end);}
+    assert.ok(reach>100,'each main crack reaches the outer part of the pane');
+  }
+});
+
+test('refined impact cuts subdivide the oversized perimeter without changing the requested count or coverage', () => {
+  const area=polygon=>Math.abs(polygon.reduce((sum,p,i)=>{const q=polygon[(i+1)%polygon.length];return sum+p.x*q.y-q.x*p.y;},0))/2;
+  const old=createPuzzle(4,5,1.5,false,1042,'glass','impact'),current=createPuzzle(4,5,1.5,false,1042,'glass');
+  assert.equal(current.pieces.length,20);near(current.impact,old.impact);
+  assert.ok(Math.max(...current.pieces.map(p=>area(p.polygon)))<Math.max(...old.pieces.map(p=>area(p.polygon)))*.7);
+  for(const seed of [0,1,1042,0xffffffff])for(const [rows,cols,aspect] of [[4,5,1.5],[12,12,.75],[12,12,1400],[12,12,1/1400]]){
+    const p=createPuzzle(rows,cols,aspect,false,seed,'glass');
+    assert.equal(p.pieces.length,rows*cols);assert.ok(p.pieces.every(piece=>area(piece.polygon)>0));
+    assert.ok(Math.abs(p.pieces.reduce((sum,p)=>sum+area(p.polygon),0)-p.width*p.height)<p.width*p.height*1e-8);
+    p.groups.forEach(g=>Object.assign(g,{x:0,y:0}));assert.equal(snapGroup(p,p.groups[0],1),rows*cols-1);
+  }
+});
+
+test('glass fusion plays once on the game clock, pauses, and remains a whole pane when moved', () => {
+  const fusion=new GlassFusion();fusion.reset(false);fusion.update(false,20,.05,true);assert.equal(fusion.phase,'fragmented');
+  for(let i=0;i<18;i++)fusion.update(true,1,1/60,true);
+  assert.equal(fusion.phase,'fusing');assert.equal(fusion.starts,1);assert.ok(fusion.progress>.1&&fusion.progress<1);
+  const paused=fusion.snapshot();for(let i=0;i<60;i++)fusion.update(true,1,1/60,false);assert.deepEqual(fusion.snapshot(),paused);
+  for(let i=0;i<GLASS_FUSION_SECONDS*60;i++)fusion.update(true,1,1/60,true);
+  assert.equal(fusion.phase,'whole');assert.equal(fusion.progress,1);assert.equal(fusion.starts,1);
+  fusion.update(false,1,.05,true);assert.equal(fusion.phase,'whole','moving the completed rigid pane cannot resurrect internal cracks');
+  fusion.reset(false);assert.deepEqual(fusion.snapshot(),{phase:'fragmented',progress:0,starts:0});
+  fusion.update(true,1,.05,true);fusion.update(false,2,.05,true);assert.equal(fusion.phase,'fragmented');assert.equal(fusion.progress,0);
+  fusion.reset(true);for(let i=0;i<60;i++)fusion.update(true,1,1/60,true);assert.deepEqual(fusion.snapshot(),{phase:'whole',progress:1,starts:0},'restored complete games show a continuous pane without replaying the effect');
+});
+
+test('glass completion requires the assembled pane to return to the target with correct orientation', () => {
+  const p=createPuzzle(4,5,1.5,true,1042,'glass');p.groups.forEach(g=>Object.assign(g,{x:50,y:60,angle:0}));
+  snapGroup(p,p.groups[0],1);assert.equal(p.groups.length,1);assert.equal(isPuzzleComplete(p),false);assert.equal(placedPieces(p),0);
+  const g=p.groups[0];Object.assign(g,{x:0,y:0,angle:1});assert.equal(isPuzzleComplete(p),false);
+  g.angle=0;assert.equal(isPuzzleComplete(p),true);assert.equal(placedPieces(p),20);
+  const complete=structuredClone(p);arrangeGroups(p);assert.deepEqual(p,complete,'tidying cannot remove already placed glass');
+  g.x=8;snapGroup(p,g,10);assert.ok(isGroupPlaced(g));assert.ok(isPuzzleComplete(p));
+  g.x=50;assert.equal(isPuzzleComplete(p),false,'moving the pane back out hides the revealed picture and clears completion');
+});
+
+test('glass packing uses each polygon bounds and cannot overlap rotated fragments', () => {
+  const p = createPuzzle(8, 9, 1.5, true, 991, 'glass');
+  const boxes = p.groups.map(g => {
+    const b = pieceBounds(p, p.pieces[g.id]);
+    const corners = [{x:b.minX,y:b.minY},{x:b.maxX,y:b.minY},{x:b.maxX,y:b.maxY},{x:b.minX,y:b.maxY}].map(v => rotate(v, g.angle));
+    return { minX:Math.min(...corners.map(v=>v.x))+g.x, maxX:Math.max(...corners.map(v=>v.x))+g.x, minY:Math.min(...corners.map(v=>v.y))+g.y, maxY:Math.max(...corners.map(v=>v.y))+g.y };
+  });
+  for (let i=0;i<boxes.length;i++) for (let j=i+1;j<boxes.length;j++) {
+    const a=boxes[i], b=boxes[j]; assert.ok(a.maxX<b.minX || b.maxX<a.minX || a.maxY<b.minY || b.maxY<a.minY);
+  }
+});
 
 test('seeded pieces have flat outside edges and complementary internal curves', () => {
   const p = puzzle(); assert.deepEqual(p, puzzle());

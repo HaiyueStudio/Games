@@ -2,6 +2,16 @@
 
 上传本地图片，选择 1–12 行、1–12 列，点击“开始新拼图”。图片仅在浏览器内读取，不上传服务器。默认使用仓库内的原创 SVG 湖景。
 
+“导入素材”也接受 MP4、WebM、Ogg 视频和本游戏导出的 `.hya`。视频限制 32 MB，静音循环播放，最长边缩到 1400 像素；编解码支持以浏览器为准。极光、流光、棱镜为原创 WGSL 单通道特效，可叠加鼠标视差、粒子跟随，调整速度与强度。“原图”显示同一动态画面的实时参考。切换特效保留当前拼合进度，切割方式和行列数在“开始新拼图”时生效。“暂停特效”冻结动态画面，仍可继续拼图；返回确认、页面隐藏及退出也会停止动态资源。
+
+“玻璃碎片”模拟石头撞击整块玻璃：从一个种子驱动的撞击点放射出主裂纹，叠加不均匀的横向短裂纹，精确生成所选数量的碎片并完整覆盖矩形。新版 `impact-v3` 保留从撞击点直达边框的贯通主裂纹，在各扇区内按面积配置横向切口细分外围；默认 20 片有 12 条主射线，主裂纹的倒角与参考线比横裂纹更明显。总片数仍按行列设置生成。每片玻璃都透明，桌面上只见透过玻璃的木纹、反光和边缘；拖进深色目标框后，仅当前覆盖的区域显露图片或视频。画面按玻璃的实际位置采样，拖动与旋转会改变显影区域。边缘法线驱动折射偏移、轻微红蓝色散和方向高光；中间保持清透，边缘表现玻璃厚度。拼合后还需把整块玻璃放回目标框、方向正确才算完成。“整理”保留已归位的玻璃，其余组合排到两侧。旧版 Voronoi、`impact` 及 `impact-v2` 存档仍按原算法恢复形状；切割算法标记一起写入本地存档和 HYA。
+
+拼完后会播放约 1.8 秒的玻璃融合效果：光波从撞击点向外扩散，沿途消除内部裂纹的折射和高光，最后淡入一张连续的整片玻璃表面，仅保留外缘厚度与反光。最终由整片网格绘制，消除逐片轮廓抗锯齿造成的接缝；共用现有 RTT 和 uniform，不增加 GPU 纹理或缓冲数量。特效随游戏时钟推进，“暂停特效”或返回确认会冻结动画；新拼图清空效果。融合后的玻璃可继续整体拖动，移动及刷新不会重新裂开；`glassFused` 状态随本地进度和 HYA 保存。恢复已完成的存档直接显示整片玻璃，不重播完成动画或音效。
+
+“导出 HYA”生成 Engine / animation-spec 0.3.0 的 **HYA v3 二进制**，包含图片或嵌入视频、特效参数、切割种子和当前进度，重新导入可继续。文件上限 60 MB。自定义必需扩展 `org.haiyue.jigsaw-wallpaper@1` 通过公开 `AnimationExtensionRegistry` 注册并严格验证；其他播放器需实现该扩展才能播放。旧 HYA v1/v2 二进制按新版引擎规则拒绝；旧版静态拼图的本地进度继续兼容。当前支持内置单通道特效，不直接加载 Shadertoy GLSL、多通道反馈或 Wallpaper Engine 工程。
+
+动态模式把媒体与特效通过一个 RTT 绘制提交更新到共享纹理图集，所有拼块通过各自 UV 采样，参考图也使用该图集。经典动态模式使用 3 张 GPU 纹理，透明玻璃再共享 1 张木桌环境纹理，无逐片背景拷贝。玻璃边缘法线及轮廓只生成一次，每片刚体变换通过同一个 uniform 缓冲更新；拖动时不重建遮罩。素材、环境与输出图集正确区分 sRGB 颜色和线性数据。动画最多 30 fps；暂停时冻结特效和视频，玻璃拖动、旋转与视图变化仍会刷新折射。替换素材时销毁旧 GPU 纹理、缓冲和视频解码器。经典静态图片保留原有一次烘焙路径。
+
 使用引擎统一存档接口及 IndexedDB 后端自动保存当前图片、行列数、旋转设置、拼块位置、方向、已拼合的组合和操作次数。松开拖动、旋转、整理、上传图片或开始新拼图后自动保存，刷新页面或重新进入游戏会继续上一局。图片只保存在当前浏览器本机，不上传服务器；开始新拼图会替换上一局存档。原有行列和旋转偏好设置继续兼容。
 
 - 拖动拼块，位置和方向一致的邻块会吸附为一个组合；组合可以继续拖动和拼接。
@@ -19,4 +29,4 @@
 
 音效为原创离线合成的 24 kHz 单声道 WAV，可用 `node --experimental-strip-types scripts/generate-jigsaw-audio.mjs` 重现。生成记录位于 `assets/audio/generation.json`，试听串位于 `artifacts/jigsaw-audio-preview.wav`，音频策略与资源测试：`node --experimental-strip-types --test games/test/jigsaw-audio.test.mjs`。
 
-图片限制为 25 MB，解码后最长边缩至 1400 像素。最多 144 块，纹理分帧生成，切换图片或重开会销毁旧渲染 World。规则与存档测试：`node --experimental-strip-types --test games/test/jigsaw-puzzle.test.mjs games/test/jigsaw-save.test.mjs`。浏览器覆盖：`GAMEPAD_CASE=jigsaw-smoke,jigsaw-color-rims,jigsaw-play,jigsaw-save-unavailable,return-jigsaw-puzzle node scripts/verify-gamepad.mjs`（Windows PowerShell 使用 `$env:GAMEPAD_CASE`）；`jigsaw-color-rims` 通过红、绿、蓝图片检查边缘亮暗和色彩保留。
+图片限制为 25 MB，解码后最长边缩至 1400 像素。最多 144 块，纹理分帧生成，切换图片或重开会销毁旧渲染 World。规则与存档测试：`node --experimental-strip-types --test games/test/jigsaw-puzzle.test.mjs games/test/jigsaw-save.test.mjs`。浏览器覆盖：`GAMEPAD_CASE=jigsaw-smoke,jigsaw-color-rims,jigsaw-play,jigsaw-impact,jigsaw-wallpaper,jigsaw-save-unavailable,return-jigsaw-puzzle node scripts/verify-gamepad.mjs`（Windows PowerShell 使用 `$env:GAMEPAD_CASE`）；`jigsaw-color-rims` 通过红、绿、蓝图片检查边缘亮暗和色彩保留；`jigsaw-impact` 验证透明桌面、边缘高光、同一玻璃片在不同区域显露不同颜色、完整归位判定、真实拖动、完成后的融合暂停/恢复及刷新不重播；输出 `jigsaw-radial-fracture.png` 展示融合前的完整放射裂纹，`jigsaw-glass-fusion-wave.png` 和 `jigsaw-glass-fused.png` 对比光波与无接缝整片玻璃；`jigsaw-wallpaper` 验证图集播放、玻璃切割、三种预设、暂停恢复、HYA v3 下载/导入、真实 VP8 视频及手机横竖屏，视频生成记录及截图保存在 `artifacts/gamepad/`。

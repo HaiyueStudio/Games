@@ -1360,7 +1360,11 @@
         "audio",
         "generated-assets",
         "game-workflow",
-        "gamepad"
+        "gamepad",
+        "render-to-texture",
+        "video",
+        "particles",
+        "hya-v3"
       ],
       "assets": [
         "jigsaw-puzzle/assets/alpine-lake.svg",

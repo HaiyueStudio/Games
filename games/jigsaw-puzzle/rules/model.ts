@@ -1,9 +1,12 @@
+import { impactFracture, refinedImpactFracture, radialImpactFracture, voronoiCells, shareEdge } from './glass';
+export type CutStyle = 'classic' | 'glass';
+export type GlassPattern = 'impact' | 'impact-v2' | 'impact-v3' | 'voronoi';
 export interface Point { x: number; y: number }
-export interface Piece { id: number; row: number; col: number; center: Point; edges: readonly [number, number, number, number] }
+export interface Piece { id: number; row: number; col: number; center: Point; edges: readonly [number, number, number, number]; polygon?: Point[]; neighbors?: number[] }
 export interface Group extends Point { id: number; angle: number; pieces: number[]; order: number }
 export interface Puzzle {
   rows: number; cols: number; width: number; height: number; cellWidth: number; cellHeight: number;
-  allowRotation: boolean; pieces: Piece[]; groups: Group[]; moves: number;
+  allowRotation: boolean; pieces: Piece[]; groups: Group[]; moves: number; cutStyle: CutStyle; glassPattern?: GlassPattern; impact?: Point;
 }
 export interface Bounds { minX: number; minY: number; maxX: number; maxY: number }
 export const normalizeAngle = (angle: number): number => ((angle % 4) + 4) % 4;
@@ -19,7 +22,7 @@ function random(seed: number): () => number {
   let state = seed >>> 0;
   return () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; };
 }
-export function createPuzzle(rows: number, cols: number, aspect: number, allowRotation: boolean, seed: number): Puzzle {
+export function createPuzzle(rows: number, cols: number, aspect: number, allowRotation: boolean, seed: number, cutStyle: CutStyle = 'classic', glassPattern: GlassPattern = 'impact-v3'): Puzzle {
   if (![rows, cols].every(n => Number.isInteger(n) && n >= 1 && n <= 12) || !Number.isFinite(aspect) || aspect <= 0) throw new Error('Invalid puzzle dimensions');
   const width = Math.min(600, 450 * aspect), height = width / aspect;
   const cellWidth = width / cols, cellHeight = height / rows, rng = random(seed);
@@ -30,10 +33,42 @@ export function createPuzzle(rows: number, cols: number, aspect: number, allowRo
       edges: [row ? -pieces[id - cols]!.edges[2] : 0, col < cols - 1 ? (rng() < .5 ? -1 : 1) : 0,
         row < rows - 1 ? (rng() < .5 ? -1 : 1) : 0, col ? -pieces[id - 1]!.edges[1] : 0] });
   }
-  const puzzle: Puzzle = { rows, cols, width, height, cellWidth, cellHeight, allowRotation, pieces, groups: [], moves: 0 };
+  if (cutStyle !== 'classic' && cutStyle !== 'glass') throw new Error('Invalid cut style');
+  let impact: Point | undefined;
+  if (cutStyle === 'glass') {
+    if (glassPattern !== 'impact' && glassPattern !== 'impact-v2' && glassPattern !== 'impact-v3' && glassPattern !== 'voronoi') throw new Error('Invalid glass pattern');
+    const fracture = glassPattern === 'impact-v3' ? radialImpactFracture(rows * cols, width, height, rng)
+      : glassPattern === 'impact-v2' ? refinedImpactFracture(rows * cols, width, height, rng) : glassPattern === 'impact' ? impactFracture(rows * cols, width, height, rng) : null;
+    const cells = fracture?.cells ?? voronoiCells(rows, cols, width, height, rng); impact = fracture?.impact;
+    pieces.forEach((piece, id) => {
+      piece.polygon = cells[id]!;
+      const xs = piece.polygon.map(p => p.x), ys = piece.polygon.map(p => p.y);
+      piece.center = { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
+      piece.neighbors = [];
+    });
+    for (let i = 0; i < pieces.length; i++) for (let j = i + 1; j < pieces.length; j++) if (shareEdge(cells[i]!, cells[j]!)) {
+      pieces[i]!.neighbors!.push(j); pieces[j]!.neighbors!.push(i);
+    }
+  }
+  const puzzle: Puzzle = { rows, cols, width, height, cellWidth, cellHeight, allowRotation, pieces, groups: [], moves: 0, cutStyle,
+    ...(cutStyle === 'glass' ? { glassPattern } : {}), ...(impact ? { impact } : {}) };
   scatter(puzzle, seed ^ 0x7f4a7c15);
+  if (cutStyle === 'glass') arrangeGroups(puzzle);
   return puzzle;
 }
+export function pieceBounds(puzzle: Puzzle, piece: Piece): Bounds {
+  return piece.polygon ? { minX: Math.min(...piece.polygon.map(p => p.x)), minY: Math.min(...piece.polygon.map(p => p.y)),
+    maxX: Math.max(...piece.polygon.map(p => p.x)), maxY: Math.max(...piece.polygon.map(p => p.y)) }
+    : { minX: piece.center.x - puzzle.cellWidth / 2, minY: piece.center.y - puzzle.cellHeight / 2,
+      maxX: piece.center.x + puzzle.cellWidth / 2, maxY: piece.center.y + puzzle.cellHeight / 2 };
+}
+export function areNeighbors(puzzle: Puzzle, i: number, j: number): boolean {
+  const p = puzzle.pieces[i]!, q = puzzle.pieces[j]!;
+  return p.neighbors ? p.neighbors.includes(j) : Math.abs(p.row - q.row) + Math.abs(p.col - q.col) === 1;
+}
+export function isGroupPlaced(group: Group): boolean { return group.angle === 0 && Math.hypot(group.x, group.y) < 1e-6; }
+export function placedPieces(puzzle: Puzzle): number { return puzzle.groups.filter(isGroupPlaced).reduce((sum, group) => sum + group.pieces.length, 0); }
+export function isPuzzleComplete(puzzle: Puzzle): boolean { return puzzle.groups.length === 1 && (puzzle.cutStyle !== 'glass' || isGroupPlaced(puzzle.groups[0]!)); }
 export function scatter(puzzle: Puzzle, seed: number): void {
   const rng = random(seed), ids = puzzle.pieces.map(p => p.id);
   for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [ids[i], ids[j]] = [ids[j]!, ids[i]!]; }
@@ -60,15 +95,15 @@ export function groupCenter(puzzle: Puzzle, group: Group): Point {
 export function arrangeGroups(puzzle: Puzzle, aspect = 1.55): void {
   const padding = Math.min(puzzle.cellWidth, puzzle.cellHeight) * .3;
   const gap = Math.max(12, Math.min(puzzle.cellWidth, puzzle.cellHeight) * .14);
-  const items = puzzle.groups.map(group => {
+  const items = puzzle.groups.filter(group => puzzle.cutStyle !== 'glass' || !isGroupPlaced(group)).map(group => {
     const bounds: Bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
-    const odd = group.angle % 2;
-    const halfWidth = (odd ? puzzle.cellHeight : puzzle.cellWidth) / 2 + padding;
-    const halfHeight = (odd ? puzzle.cellWidth : puzzle.cellHeight) / 2 + padding;
     for (const id of group.pieces) {
-      const center = rotate(puzzle.pieces[id]!.center, group.angle);
-      bounds.minX = Math.min(bounds.minX, center.x - halfWidth); bounds.maxX = Math.max(bounds.maxX, center.x + halfWidth);
-      bounds.minY = Math.min(bounds.minY, center.y - halfHeight); bounds.maxY = Math.max(bounds.maxY, center.y + halfHeight);
+      const b = pieceBounds(puzzle, puzzle.pieces[id]!);
+      for (const corner of [{ x: b.minX, y: b.minY }, { x: b.maxX, y: b.minY }, { x: b.maxX, y: b.maxY }, { x: b.minX, y: b.maxY }]) {
+        const point = rotate(corner, group.angle);
+        bounds.minX = Math.min(bounds.minX, point.x - padding); bounds.maxX = Math.max(bounds.maxX, point.x + padding);
+        bounds.minY = Math.min(bounds.minY, point.y - padding); bounds.maxY = Math.max(bounds.maxY, point.y + padding);
+      }
     }
     return { group, bounds, width: bounds.maxX - bounds.minX, height: bounds.maxY - bounds.minY, x: 0, y: 0 };
   }).sort((a, b) => b.height - a.height || b.width - a.width || a.group.id - b.group.id);
@@ -86,6 +121,25 @@ export function arrangeGroups(puzzle: Puzzle, aspect = 1.55): void {
     item.group.x = item.x - width / 2 - item.bounds.minX;
     item.group.y = item.y - height / 2 - item.bounds.minY;
   }
+  if (puzzle.cutStyle === 'glass') {
+    // Keep the picture empty at the start: two trays beside the target window.
+    // Exact placements survive tidying; connected groups remain rigid.
+    const sides = [items.filter((_, i) => i % 2 === 0), items.filter((_, i) => i % 2 === 1)];
+    sides.forEach((side, index) => {
+      if (!side.length) return;
+      const trayWidth = Math.max(...side.map(item => item.width), Math.sqrt(side.reduce((sum, item) => sum + (item.width + gap) * (item.height + gap), 0) * .85));
+      let left = 0, top = 0, rowHeight = 0, usedWidth = 0;
+      for (const item of side) {
+        if (left > 0 && left + item.width > trayWidth) { left = 0; top += rowHeight + gap; rowHeight = 0; }
+        item.x = left; item.y = top; left += item.width + gap; usedWidth = Math.max(usedWidth, left - gap); rowHeight = Math.max(rowHeight, item.height);
+      }
+      const trayHeight = top + rowHeight;
+      for (const item of side) {
+        item.group.x = item.x + (index === 0 ? -puzzle.width / 2 - gap - usedWidth : puzzle.width / 2 + gap) - item.bounds.minX;
+        item.group.y = item.y - trayHeight / 2 - item.bounds.minY;
+      }
+    });
+  }
 }
 export function rotateGroup(puzzle: Puzzle, group: Group, steps: number): boolean {
   if (!puzzle.allowRotation) return false;
@@ -99,8 +153,7 @@ export function rotateGroup(puzzle: Puzzle, group: Group, steps: number): boolea
 }
 function adjacent(puzzle: Puzzle, a: Group, b: Group): boolean {
   return a.pieces.some(i => b.pieces.some(j => {
-    const p = puzzle.pieces[i]!, q = puzzle.pieces[j]!;
-    return Math.abs(p.row - q.row) + Math.abs(p.col - q.col) === 1;
+    return areNeighbors(puzzle, i, j);
   }));
 }
 /** All members share one rigid transform in solved-image coordinates. */
@@ -122,11 +175,12 @@ export function snapGroup(puzzle: Puzzle, moving: Group, tolerance: number): num
 export function puzzleBounds(puzzle: Puzzle): Bounds {
   const bounds = { minX: -puzzle.width / 2, maxX: puzzle.width / 2, minY: -puzzle.height / 2, maxY: puzzle.height / 2 };
   for (const group of puzzle.groups) for (const id of group.pieces) {
-    const p = pieceCenter(puzzle.pieces[id]!, group), odd = group.angle % 2;
-    const w = (odd ? puzzle.cellHeight : puzzle.cellWidth) / 2 + Math.min(puzzle.cellWidth, puzzle.cellHeight) * .3;
-    const h = (odd ? puzzle.cellWidth : puzzle.cellHeight) / 2 + Math.min(puzzle.cellWidth, puzzle.cellHeight) * .3;
-    bounds.minX = Math.min(bounds.minX, p.x - w); bounds.maxX = Math.max(bounds.maxX, p.x + w);
-    bounds.minY = Math.min(bounds.minY, p.y - h); bounds.maxY = Math.max(bounds.maxY, p.y + h);
+    const b = pieceBounds(puzzle, puzzle.pieces[id]!), padding = Math.min(puzzle.cellWidth, puzzle.cellHeight) * .3;
+    for (const corner of [{ x: b.minX, y: b.minY }, { x: b.maxX, y: b.minY }, { x: b.maxX, y: b.maxY }, { x: b.minX, y: b.maxY }]) {
+      const p = rotate(corner, group.angle);
+      bounds.minX = Math.min(bounds.minX, p.x + group.x - padding); bounds.maxX = Math.max(bounds.maxX, p.x + group.x + padding);
+      bounds.minY = Math.min(bounds.minY, p.y + group.y - padding); bounds.maxY = Math.max(bounds.maxY, p.y + group.y + padding);
+    }
   }
   return bounds;
 }
