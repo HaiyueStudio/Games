@@ -2,6 +2,7 @@ import { ANIMATION_FORMAT, ANIMATION_VERSION, encodeAnimationBinary, HYA_IMAGE_E
 import { createHash } from 'node:crypto';
 import { readPkg, readTex, decodeText, encodePng, readMp3Duration } from './formats.mjs';
 import { addCloudMotion } from './cloud-motion.mjs';
+import { particleDiagnostics, assertConversionFidelity } from './diagnostics.mjs';
 
 const vector = (v, fallback = [0, 0, 0]) => typeof v === 'string' ? v.trim().split(/\s+/).map(Number) : fallback;
 const finite = (v, fallback) => typeof v === 'number' && Number.isFinite(v) ? v : fallback;
@@ -32,6 +33,7 @@ export function convertWallpaper(pkgBytes, project, readAsset, options = {}) {
   const emit = (object, path, suffix = '', depth = 0) => {
     if (depth > 4) throw new Error('Particle child nesting exceeds conversion budget');
     const preset = json(path), material = json(preset.material), map = texture(material.passes[0].textures[0]);
+    omitted.push(...particleDiagnostics(preset, path, object.id));
     const initial = name => preset.initializer?.find(v => v.name === name) ?? {};
     const operators = name => preset.operator?.filter(v => v.name === name) ?? [], op = name => operators(name)[0] ?? {};
     const emitter = preset.emitter?.[0] ?? {}, override = object.instanceoverride ?? {};
@@ -83,7 +85,7 @@ export function convertWallpaper(pkgBytes, project, readAsset, options = {}) {
       dynamics.flipbook = { columns: Math.floor(map.width / sequence.width), rows: Math.floor(map.height / sequence.height), frames: sequence.frames, fps: 0, mode: preset.animationmode === 'randomframe' ? 'random-frame' : 'lifetime', randomStart: preset.animationmode === 'randomframe', blend: preset.animationmode !== 'randomframe' };
       dynamics.aspectRatio = sequence.width / sequence.height;
     } else dynamics.aspectRatio = map.width / map.height;
-    const trail = preset.renderer?.find(v => v.name === 'spritetrail');
+    const trail = preset.renderer?.[0]?.name === 'spritetrail' ? preset.renderer[0] : undefined;
     if (trail) dynamics.trail = { seconds: finite(trail.length, .005), maxLength: finite(trail.maxlength, 100), axis: 'y' };
     if (directions[2] && radius) dynamics.depth = { range: [-radius * directions[2], radius * directions[2]], distance: height / (2 * Math.tan(finite(scene.general.fov, 50) * Math.PI / 360)) };
     required.add(HYA_PARTICLE_DYNAMICS_EXTENSION_ID);
@@ -135,6 +137,7 @@ export function convertWallpaper(pkgBytes, project, readAsset, options = {}) {
   ];
   const document = { format: ANIMATION_FORMAT, version: ANIMATION_VERSION, name: project.title, canvas: { width, height, coordinateSystem: 'screen-y-down' }, duration, frameRate: 30, endBehavior: 'loop', resources, nodes, extensionsUsed: [...required], extensionsRequired: [...required], ...(required.has(HYA_IMAGE_EFFECTS_EXTENSION_ID) ? { extensions: { [HYA_IMAGE_EFFECTS_EXTENSION_ID]: effects } } : {}) };
   if (options.motionProfile) differences.push(addCloudMotion(document, options.motionProfile, options.decodeImage));
+  assertConversionFidelity(omitted, options.strict);
   const bytes = new Uint8Array(encodeAnimationBinary(document, { maxInputBytes: 24 * 1024 * 1024, maxMetadataBytes: 24 * 1024 * 1024 }));
   return { document, bytes, report: { schema: 2, conversionRevision: options.motionProfile ? 4 : 3, title: project.title, workshopId: project.workshopid, fidelity: omitted.length ? 'partial-reconstruction' : options.motionProfile ? 'authored-motion-reconstruction' : 'approximate-native-reconstruction', packageVersion: pkg.version, packageSha256: hash(pkgBytes), outputSha256: hash(bytes), outputBytes: bytes.length, canvas: document.canvas, requiredCapabilities: [...required], converted, omitted, differences } };
 }

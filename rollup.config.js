@@ -41,6 +41,11 @@ const terrainWorkers = games.filter(entry => entry.id === 'entanglement-path').m
   output: { file: 'games/entanglement-path/terrain-raster.worker.js', format: 'iife', sourcemap: true, inlineDynamicImports: true },
   plugins: haiyuePlugins({ declaration: false, tsconfig: existsSync('games/entanglement-path/tsconfig.build.json') ? './games/entanglement-path/tsconfig.build.json' : './tsconfig.rollup.json' }),
 }));
+const hyaWorkers = games.filter(entry => entry.id === 'jigsaw-puzzle').map(() => ({
+  input: 'games/jigsaw-puzzle/media/hyaImport.worker.ts',
+  output: { file: 'games/jigsaw-puzzle/hya-import.worker.js', format: 'es', sourcemap: true, inlineDynamicImports: true },
+  plugins: haiyuePlugins({ declaration: false, tsconfig: './games/jigsaw-puzzle/tsconfig.build.json' }),
+}));
 // Publish the Mahjong strategy worker before the GUI bundle that creates it.
 const mahjongWorkers = games.filter(entry => entry.id === 'guobiao-mahjong').map(() => ({
   input: 'games/guobiao-mahjong/ai/mahjong.worker.ts',
@@ -57,7 +62,7 @@ const mahjongCoachWorkers = games.filter(entry => entry.id === 'guobiao-mahjong'
   output: { file: 'games/guobiao-mahjong/ai/coach.worker.js', format: 'es', sourcemap: true },
   plugins: haiyuePlugins({ declaration: false, tsconfig: './games/guobiao-mahjong/ai/coaching/tsconfig.worker.json' }),
 }));
-const selected = process.env.GAME_FILTER ? [...terrainWorkers, ...mahjongWorkers, ...mahjongModelWorkers, ...mahjongCoachWorkers, ...configs] : [...lobby, ...terrainWorkers, ...mahjongWorkers, ...mahjongModelWorkers, ...mahjongCoachWorkers, ...configs];
+const selected = process.env.GAME_FILTER ? [...terrainWorkers, ...hyaWorkers, ...mahjongWorkers, ...mahjongModelWorkers, ...mahjongCoachWorkers, ...configs] : [...lobby, ...terrainWorkers, ...hyaWorkers, ...mahjongWorkers, ...mahjongModelWorkers, ...mahjongCoachWorkers, ...configs];
 const stageEntry = process.env.GAME_BUILD_ENTRY;
 if(stageEntry&&(!process.env.GAME_FILTER||!selected.some(c=>c.input===stageEntry)))throw Error('Unknown scoped game build entry: '+stageEntry);
 export default stageEntry?selected.filter(c=>c.input===stageEntry):selected;

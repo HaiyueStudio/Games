@@ -252,6 +252,8 @@
     "jigsaw-puzzle": [
       "games/test/jigsaw-audio.test.mjs",
       "games/test/jigsaw-cloud-motion.test.mjs",
+      "games/test/jigsaw-converter-diagnostics.test.mjs",
+      "games/test/jigsaw-hya-import.test.mjs",
       "games/test/jigsaw-puzzle.test.mjs",
       "games/test/jigsaw-save.test.mjs"
     ],
@@ -282,6 +284,7 @@
       "games/test/dev-rollup-runner.test.mjs",
       "games/test/game-layout.test.mjs",
       "games/test/game-module-build.test.mjs",
+      "games/test/gamepad-verification-policy.test.mjs",
       "games/test/games-rendering-defaults.test.mjs",
       "games/test/pages-preview.test.mjs",
       "games/test/render3d-system-policy.test.mjs",

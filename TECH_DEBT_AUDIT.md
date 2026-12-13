@@ -1,4 +1,107 @@
-# 《大肥鱼》技术债审计
+# Games 技术债审计 · 星拼图 / HYA
+
+日期：2026-12-13。审查基线：`2e47de14b9c5d09198425bc4d44fa512de7520d7`；配套 Engine：`a4591c2fbaa2f32246f5dd9d6e3c613d6ee595ba`。
+
+范围是刚提交的星拼图、HYA 导入/存档/渲染、离线转换工具及其发布和验证链路。仓库其余游戏只用于架构和变更热点定位。审查阶段保持产品源码、依赖、预算与生成着色器不变；随后按用户授权开始修复，当前进度见下表。旧《大肥鱼》F001–F007 的 **RESOLVED** 状态及历史原文保留，没有据此声称重新复验了其他游戏。原问题描述和原复现数字以审查基线为准。
+
+## 2026-12-13 修复结果
+
+JP01–JP07 均为 **RESOLVED**。下方保留的 NEW 发现与原始数字属于修复前基线。Engine 修复已提交为 `c897180a92bc653d9edc76df3d4a6869b946e1fe`，并冻结在 [候选配置](config/engine-candidate.json:1)；本机完成身份核验和完整构建。远端部署状态以本提交的 GitHub Actions 记录为准，不从本机结果推定。
+
+| ID | 当前状态 | 修复与验证 |
+| --- | --- | --- |
+| JP01 | **RESOLVED** | Pages 从 [冻结配置](config/engine-candidate.json:1) 选择完整 Engine SHA，构建、打包并安装公共候选包，再执行 [身份/能力核验](scripts/engine-candidate.mjs:7)。最终 SHA 的干净源码身份与公共导出验证通过：[fix-candidate-identity.log](artifacts/tech-debt-audit/20261213/fix-candidate-identity.log)。工作流策略拒绝移动分支、其他仓库与缺失能力。 |
+| JP02 | **RESOLVED** | [整体准入](games/jigsaw-puzzle/media/hyaAdmission.ts:18) 在首次 RTT 分配前限制中间纹理 **256 MiB**、每帧估算模糊采样 **128 × 1024²**；图集保留独立32MP上限。[回归](games/test/jigsaw-hya-import.test.mjs:1) 用共享 audit GPU 验证超额文档拒绝前零纹理/缓冲分配，包含节点效果、遮罩与常规4K素材。预算不代表所有解码、驱动和进程内存的总上限。 |
+| JP03 | **RESOLVED** | [静态性判定](games/jigsaw-puzzle/media/hyaAdmission.ts:9) 保守排除节点 effects/composite/扩展中的内嵌轨道。真实浏览器 A/B 在透明度完成后都读到不透明蓝色，带全局效果的节点动画不再被冻结；原素材静态前缀仍有缓存复用。[浏览器用例](scripts/verify-gamepad.mjs:1859) |
+| JP04 | **RESOLVED** | [专用 worker](games/jigsaw-puzzle/media/HyaImportClient.ts:32) 处理导入、恢复与导出；[任务](games/jigsaw-puzzle/media/hyaImportTask.ts:9) 返回已解析文档，主线程不再立即解码同一保存字符串。协议/字节/30秒超时/取消/代际/迟到回包覆盖通过。实际浏览器验证上传、刷新恢复、便携导出再导入、损坏文件与 Worker 传输失败保留当前拼图，无同步解析回退。发布目录存在独立 worker。 |
+| JP05 | **RESOLVED** | [选择策略](scripts/gamepad-cases.mjs:4) 默认只使用公共用例；私有 motion/clouds 显式 opt-in，缺 SAMPLE 或路径无效时在创建浏览器前给出明确错误。策略回归、实际缺参预检与带本地样本的两种私有用例均通过：[fix-sample-preflight.log](artifacts/tech-debt-audit/20261213/fix-sample-preflight.log)。 |
+| JP06 | **RESOLVED** | [来源诊断](scripts/wallpaper-engine/diagnostics.mjs:9) 记录未知、额外、重复粒子组件及未支持角向语义的精确来源路径；`--strict` 使用 `E_WALLPAPER_CONVERSION_LOSS` 拒绝遗漏。严格拒绝与允许近似输出的回归通过；原素材严格转换成功，16项转换、0遗漏、4项明确的还原差异：[fix-conversion.log](artifacts/tech-debt-audit/20261213/fix-conversion.log)。 |
+| JP07 | **RESOLVED** | [依赖约束](package.json:66) 更新 minimatch/cross-spawn/tar/fflate 受影响版本，保持当前 Lerna 和候选安装路径。干净安装、Windows全仓工具链验证与官方锁文件 audit **0条已知漏洞**：[fix-games-install.log](artifacts/tech-debt-audit/20261213/fix-games-install.log) · [fix-games-audit.json](artifacts/tech-debt-audit/20261213/fix-games-audit.json)。 |
+
+本轮验证：
+
+- 全仓类型检查通过；37个项目共 **1,651项测试**通过；35个游戏和平台构建通过；预览发布包含全部35个游戏与拼图worker。[类型](artifacts/tech-debt-audit/20261213/fix-games-typecheck.log) · [测试](artifacts/tech-debt-audit/20261213/fix-games-tests.log) · [构建](artifacts/tech-debt-audit/20261213/fix-games-build.log) · [预览](artifacts/tech-debt-audit/20261213/fix-preview.log)
+- 最终候选定向回归 **49/49**，门禁/工作流策略 **21/21**。[定向](artifacts/tech-debt-audit/20261213/fix-games-focused-final.log) · [策略](artifacts/tech-debt-audit/20261213/fix-games-policy.log)
+- 原生 Chrome/WebGPU 四组 **53项检查**通过：HYA导入/存档/导出/错误28，云和枝条运动7，云副本与残雾12，4K清晰度/放大零纹理分配6。最终离开场景时拼图GPU资源归零。[fix-native-browser.log](artifacts/tech-debt-audit/20261213/fix-native-browser.log)
+- 普通图片/视频动态背景、轮廓混色与琉璃碰撞另 **86项检查**通过：[fix-puzzle-browser.log](artifacts/tech-debt-audit/20261213/fix-puzzle-browser.log)。
+- 本机64块琉璃/4096×2304持续采样 **31.71秒**：显示帧p99 **16.745ms**，最大16.975ms，**0主线程长任务、0音乐纠正seek、0素材重写**，三次整理产生三次小进度保存；音乐与墙钟相差约45ms。[持续播放](artifacts/gamepad/hya-profile-audit-fixes-glass4k.json)
+- 首次13,967,580B素材导入/画面准备为 **2.74秒**，期间UI呈现115帧；仍有378ms的主线程峰值。此测量包含图片/纹理/海报准备，不能与原审计Node同步解析耗时直接比较，也不能从稳态0长任务推导首次导入0卡顿。[首次导入](artifacts/gamepad/hya-import-audit-fixes-glass4k.json)
+- 严格转换产物SHA-256仍为 `1457ab69449c659ec711812490e2c588d1a452c4f08be0a8222c60a5541a684e`，现有 clouds 素材保持兼容。云雾仍是明确标注的 authored reconstruction，本轮没有声称与原版Wallpaper Engine像素完全一致。
+
+## 执行摘要（修复前基线）
+
+- **JP01 / High：默认发布链已实际失败。** 已发布 npm 包缺少新 HYA 导出，GitHub Pages 在拼图类型检查时报 TS2305；本机使用本地 Engine 候选包掩盖了这一安装路径。[入口](games/jigsaw-puzzle/media/HyaWallpaper.ts:4) · [依赖](package.json:36) · [CI](.github/workflows/deploy-pages.yml:42)
+- **JP02 / High：HYA 准入没有整体效果成本预算。** 合法小文档可在当前 4K 渲染尺寸请求约 1.79 GiB 中间纹理，图集的 32MP 限制覆盖不到这些资源。[准入](games/jigsaw-puzzle/media/hyaSource.ts:7) · [尺寸](games/jigsaw-puzzle/media/HyaWallpaper.ts:26)
+- **JP03 / Medium：静态缓存会冻结合法的节点动画。** 原生 A/B 中，1.3 秒时透明度动画应显示蓝色，增加强度为零的全局对比度后仍为黑色。[判定](games/jigsaw-puzzle/media/HyaWallpaper.ts:40)
+- **JP04 / Medium：大素材导入重复同步解析。** 13,967,580 B 素材的两段同步路径，在本机 Node 三次样本中累计约 3.5–4.1 秒；这不是浏览器帧时间测量。[导入](games/jigsaw-puzzle/save/hya.ts:26) · [再次读取](games/jigsaw-puzzle/media/hyaSource.ts:28)
+- **JP05 / Medium：通用验证入口依赖私有素材。** 不设置 `JIGSAW_HYA_SAMPLE` 时，新增 motion/clouds 用例在启动浏览器后读取 undefined 并崩溃。[读取](scripts/verify-gamepad.mjs:1908)
+- **JP06 / Medium：转换报告漏记未支持的粒子语义。** 两个 emitter 和 oscillate-alpha 输入仅输出第一个 emitter，且 `omitted=[]`。[选择](scripts/wallpaper-engine/convert.mjs:34) · [报告](scripts/wallpaper-engine/convert.mjs:139)
+- **JP07 / Medium：保留的依赖风险需要单独清理。** 官方 npm audit 对锁文件报告 24 个受影响依赖条目，包含工具链 Critical 告警；这些版本并非本提交新增，尚未证明从网页输入可利用。[锁文件](package-lock.json:4553)
+- Engine 另有特效重新加入失败、慢帧粒子丢时间等已复现问题，见 [Engine 本轮报告](../Engine/TECH_DEBT_AUDIT.md)。
+
+## 架构模型与定位方法
+
+Games 是 manifest 驱动的产品场景仓库：每个游戏拥有规则、交互与表现适配，平台层统一挂载、输入、暂停、存档与返回。星拼图由 `JigsawGame` 编排纯规则、原生 GUI、`WallpaperAtlas` 和 Engine 保存服务；不可变媒体与小进度引用分开持久化。HYA 使用一个独立 RTT 场景，先绘制源图及内容特效，再叠加粒子，最后处理合成特效；所有拼图块借用同一帧图像。[编排](games/jigsaw-puzzle/game/JigsawGame.ts:1) · [HYA 场景](games/jigsaw-puzzle/media/HyaWallpaper.ts:30) · [存档](games/jigsaw-puzzle/save/JigsawSave.ts:1)
+
+Engine、animation-spec 和 shader-language 是互不依赖的基础层，Extensions 通过公共包入口解释 HYA；Games 的转换器在离线阶段读取来源格式，不执行来源脚本。这个分层与 README 一致。当前主要风险位于宿主准入、静态性承诺、持久化表示与运行时表示的转换，以及本地开发包到发布环境的衔接。[源码边界](../Engine/config/architecture-boundaries.json:1) · [转换入口](scripts/wallpaper-engine/convert.mjs:13)
+
+已读取最近 200 条提交及近六个月 `git log --stat`，并计算前 20 个最大代码文件和前 20 个变更最多的文件。统计为 1,180 个跟踪代码文件、125,640 行，包含测试与工具；排序排除生成目录。两份名单交集包含 `scripts/verify-gamepad.mjs`（2,036 行、15 次变更）、EntanglementPathGame、Valley model 与 sky-native fixture；后三者未扩大为本轮功能审查。完整名单和历史在 [orientation.json](artifacts/tech-debt-audit/20261213/orientation.json)、[200 条历史](artifacts/tech-debt-audit/20261213/history-200.txt)、[六个月历史](artifacts/tech-debt-audit/20261213/history-six-months.txt)。行数本身没有作为缺陷。
+
+## 发现表（原始问题；当前状态见上表）
+
+S/M/L 表示局部、跨几个职责、较大调整的相对工作量，不是工期承诺。
+
+| ID | Category | File:Line | Severity | Effort | Description | Recommendation |
+| --- | --- | --- | --- | --- | --- | --- |
+| **JP01 NEW** | 依赖合同 / 发布 / 测试 | [HyaWallpaper:4](games/jigsaw-puzzle/media/HyaWallpaper.ts:4)；[hyaSource:1](games/jigsaw-puzzle/media/hyaSource.ts:1)；[package:36](package.json:36)；[CI:30](.github/workflows/deploy-pages.yml:30)、[CI:42](.github/workflows/deploy-pages.yml:42) | High | M | 真实提交的 [Pages run 111](https://github.com/HaiyueStudio/Games/actions/runs/49091526930) 安装成功，但新 HYA constants 和 `HyaImageEffectsSystem` 四处 TS2305，部署被跳过。CI 使用发布包和 Engine master 测试 helper，本机使用开发分支候选包，两种身份不一致。 | 先交付包含新导出的正式依赖并更新锁文件；开发期间也可让 CI 从明确 Engine SHA 构建、打包、安装公共候选包。保留 npm 发布包的干净安装检查，禁止用私有源码路径修补消费者。 |
+| **JP02 NEW** | 性能 / 导入预算 / 资源 | [hyaSource:7](games/jigsaw-puzzle/media/hyaSource.ts:7)、[14](games/jigsaw-puzzle/media/hyaSource.ts:14)；[HyaWallpaper:26](games/jigsaw-puzzle/media/HyaWallpaper.ts:26)；[Engine 分配](../Engine/engine/src/postprocess/ImageEffectPass.ts:73) | High | M | 格式允许每阶段 8 个 radius128/downsample1 效果；共享 audit GPU 的真实 prepare 路径统计 4K 下 67 张纹理、1,925,185,600 B，尚未计图集、深度和媒体。输入字节/节点/粒子上限不能约束此开销。未执行极端真实 GPU 负载。 | 在创建场景前估算整体中间纹理字节及模糊工作量，按宿主预算明确拒绝或选择质量档。后续可复用顺序效果的临时纹理；维护录制/提交生命周期。 |
+| **JP03 NEW** | 正确性 / 缓存合同 | [HyaWallpaper:40](games/jigsaw-puzzle/media/HyaWallpaper.ts:40) | Medium | S | 静态判定只看顶层 tracks、节点时间和 sprite uvRectTrack，漏掉节点 effects/composite 内嵌轨道。64×64 sprite 的 opacityTrack A/B 在约 1.3 秒分别读到蓝色与黑色，缓存组 cachedFrames=42，无浏览器错误。 | 先保守排除带 effects/composite 的节点，再按需要建立统一静态性分析。补节点透明度、颜色和遮罩轨道的原生像素回归。 |
+| **JP04 NEW** | 主线程性能 / 表示转换 | [save/hya:26](games/jigsaw-puzzle/save/hya.ts:26)、[28](games/jigsaw-puzzle/save/hya.ts:28)；[hyaSource:23](games/jigsaw-puzzle/media/hyaSource.ts:23)、[28](games/jigsaw-puzzle/media/hyaSource.ts:28)；[HyaWallpaper:26](games/jigsaw-puzzle/media/HyaWallpaper.ts:26) | Medium | M | 导入先 decode，再为保存表示重新验证/编码 base64，构造场景又 atob、逐字节复制并解析。现有约 14MB 素材：单次 parse 705–785ms，decodeImport 1,616–1,633ms，随后 savedRead 1,902–2,468ms。来源是 Node24 三样本，不能解释为浏览器 FPS。 | 一次验证后传递已解析文档与原始字节，避免立即从持久化字符串重建运行时对象。剩余重工作使用有界专用 worker 和取消/代际协议；保存编码按需执行。 |
+| **JP05 NEW** | 验证可复现性 / 配置 | [run 过滤:61](scripts/verify-gamepad.mjs:61)；[motion:1908](scripts/verify-gamepad.mjs:1908)；[clouds:1935](scripts/verify-gamepad.mjs:1935) | Medium | S | `GAMEPAD_CASE=jigsaw-hya-motion` 且缺少素材环境变量时，真实运行报 `ERR_INVALID_ARG_TYPE: path ... Received undefined`。默认未选择 case 时也会依次进入这些用例；私有 Workshop 文件未随仓库提供。 | 将私有素材用例归入明确的手动/私有语料层；显式选择却缺少参数时在浏览器启动前给出可操作错误。公共默认层保留自包含 fixture，不静默跳过被明确请求的检查。 |
+| **JP06 NEW** | 转换保真 / 诊断合同 | [emit:31](scripts/wallpaper-engine/convert.mjs:31)、[34](scripts/wallpaper-engine/convert.mjs:34)、[97](scripts/wallpaper-engine/convert.mjs:97)、[139](scripts/wallpaper-engine/convert.mjs:139) | Medium | S–M | 合成合法粒子预设含两个 emitter（rate1/rate2）及 oscillate-alpha：输出仅 rate1、没有透明度曲线，报告仍 omitted=[] / approximate-native-reconstruction。对当前单一示例的成功覆盖不足以保证转换报告完整。 | 对 emitter、initializer、operator、renderer 等来源集合建立识别清单；逐项标注未知/无法降低的语义及路径。可提供严格模式在损失时拒绝，近似模式保留输出和明确报告。 |
+| **JP07 NEW · 既有版本** | 依赖 / 安全卫生 | [cross-spawn:4553](package-lock.json:4553)；[fflate:5101](package-lock.json:5101)；[tar:8158](package-lock.json:8158) | Medium | M | 官方 npm audit：1 Critical、2 High、1 Moderate、20 Low，按受影响依赖条目计数。cross-spawn7.0.6、tar7.5.22 在工具链，fflate0.8.2 在生产依赖图。尚未证明本游戏有相应可达攻击入口，且本提交未更改这些版本。 | 按根因升级和检查锁文件，分别验证 Windows 工具链与实际 ZIP 调用路径。审查 audit 建议的 Lerna 版本变更后再实施，更新后复跑类型、构建与安装验证。 |
+
+## 原优先五项与改动轮廓（保留审查建议）
+
+1. **JP01：补齐发布依赖身份。** 以同一个已审核 Engine SHA/包版本驱动开发与 CI；在干净目录执行 `npm ci → typecheck → test → build`。开发候选通过现有 `pack:candidates` / `deps:local --engine-only` 安装，三个基础包与控制器别名分别核验，避免漂移到私有源码导入。
+2. **JP02：加入效果成本准入。** `parse/validate → 按实际 RTT 尺寸估算纹理和采样量 → 对照宿主预算 → 分配`；用 audit device 验证超预算文件在第一次 GPU 分配前拒绝，并验证常用 4K 素材仍通过。
+3. **JP03：修正静态性承诺。** 第一阶段对有节点 effects/composite 的文档返回 `staticInput=false`；原始无轨道背景仍可缓存。回归比较动画结束后的真实像素，而非只检查 draws/time。
+4. **JP04：分离运行时与保存表示。** 导入结果携带 `{sourceBytes, parsedDocument}`，HyaWallpaper 使用已验证的对象；生成 data URL 不应成为立即再次解码的中间步骤。对约 14MB 文件记录解析次数、主线程任务和峰值内存。
+5. **JP05：让验证入口明确可用条件。** 公共 fixture 用例默认运行，来源素材用例显式 opt-in；参数缺失时先校验再创建浏览器。将这段 discovery/参数校验抽成可直接 Node 测试的函数。
+
+## Quick wins
+
+- [x] JP03 实现：保守关闭有内嵌轨道节点的静态缓存；最终原生像素回归待统一复验。
+- [x] JP05 实现：私有用例前置参数校验与用例发现已独立；最终入口回归待统一复验。
+- [x] JP06 实现：多 emitter 和未识别 operator 已有明确诊断及稳定来源路径；最终转换报告待统一复验。
+- [ ] 跨仓低成本优化：粒子实例打包取消逐粒子临时 subarray view，见 Engine HY08；先量分配量，再评价帧时间。
+
+## 看起来可疑但实际上合理
+
+- **媒体与进度分档是有意的。** 新媒体先提交，进度引用成功后再清旧媒体；它避免每次移动重写数十 MB。[JigsawSave](games/jigsaw-puzzle/save/JigsawSave.ts:1)
+- **flush 的 catch 没有单独判成丢档。** 游戏通过 onStatus 显示错误，失败保留旧提交，后续操作会重试；只看 catch 不足以判断数据损坏。[JigsawSave](games/jigsaw-puzzle/save/JigsawSave.ts:1)
+- **共享原生纹理和独立低分辨率遮罩符合所有权与成本目标。** Atlas 借用 HYA texture，像素区域对齐与 mask UV 分开；没有证据要求改成每块独立播放场景。[WallpaperAtlas](games/jigsaw-puzzle/rendering/WallpaperAtlas.ts:29)
+- **云雾采用现有粒子生命周期是合理降低。** 专用 profile 绑定 artwork hash，并明确标记 authored reconstruction；没有把自制云影宣称为原版 shader 的逐像素移植。[cloud-motion](scripts/wallpaper-engine/cloud-motion.mjs:7)
+- **未把大文件行数或独立基础层的验证重复直接当作架构问题。** 当前重点是实际失败路径和可复现成本。
+
+## 审查时的检查结果与边界（保留历史证据）
+
+- 本轮拼图类型检查通过，Games 定向测试 **22/22** 通过；原生 Chrome/WebGPU 的透明度动画 A/B 复现 JP03。现有测试通过没有覆盖这些新反例。[测试日志](artifacts/tech-debt-audit/20261213/focused-tests.log) · [类型检查](artifacts/tech-debt-audit/20261213/typecheck.log) · [像素证据](artifacts/tech-debt-audit/20261213/agent-games/cache-result.json)
+- 真实 CI failure 来自 GitHub Actions 官方日志，已保存 [本地原文](artifacts/tech-debt-audit/20261213/ci-build-failure.log)。导入测量见 [parse-result](artifacts/tech-debt-audit/20261213/agent-games/parse-result.json)，缺参失败见 [missing-sample](artifacts/tech-debt-audit/20261213/missing-sample.log)，转换反例见 [converter-observations](artifacts/tech-debt-audit/20261213/converter-observations.json)。
+- 效果内存统计使用 Engine 共享 audit GPU，未触发真实 GPU 极端压力。[分配描述统计](../Engine/artifacts/tech-debt-audit/20261213/agent-effects/observations.json)
+- 官方 npm audit 使用已提交锁文件，报告见 [npm-audit.json](artifacts/tech-debt-audit/20261213/npm-audit.json)。锁文件 blob `4e90195cd27c10b083455e2ed3ae3bf93c7c957c` 与远端审查提交一致，审计没有更改依赖。
+- 核对了架构、契约、测试、依赖、性能、资源、错误处理、安全卫生与文档。没有确认新的源码层循环依赖或来源脚本执行路径。项目未配置统一覆盖率，本轮没有生成覆盖率百分比。knip/madge/depcheck 未安装，未临时安装扫描器；使用 rg、TypeScript、既有边界检查和行为探针。
+- [cross-spawn 官方公告](https://github.com/advisories/GHSA-w3gc-668g-rf8f) 的适用条件包含 Windows 命令形式与不可信参数；[fflate 官方公告](https://github.com/advisories/GHSA-px8p-9vwx-vf98) 涉及 malformed ZIP64 的 unzipSync。这里只确认锁版本受影响，不推断网页已存在代码执行入口。
+
+## 已确定约束与剩余验证边界
+
+- 本轮选择以 config/engine-candidate.json 冻结开发候选，正式包发布后仍需显式迁移回正式版本；最终修复 SHA 和 Pages run 尚待主代理记录。
+- 当前宿主采用 256 MiB 原生中间纹理、128 × 1024² 估算模糊采样与 32MP 图集三项独立约束；它们不构成对所有显卡、解码媒体或进程内存的统一性能保证。后续设备分档需另有实际测量。
+- GPU 设备丢失后应原位恢复 HYA，还是从已提交存档重建游戏？当前 RTT/Atlas 持有设备对象，需要针对选定策略补一次原生故障恢复测试；本轮没有将未复现的设备丢失路径列为确定故障。[RttEngine](../Engine/engine/src/rtt/RttEngine.ts:142) · [HyaWallpaper](games/jigsaw-puzzle/media/HyaWallpaper.ts:30)
+
+---
+
+# 《大肥鱼》技术债审计（保留的历史记录）
 
 日期：2026-11-24。基线：`96447c41ed2ab71dde610262a78b6f976581159f`。
 

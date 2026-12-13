@@ -90,6 +90,7 @@ test('real repository has one owner per suite, complete packages and explicit ca
     const pkg = json(`games/${id}/package.json`);
     const outputs = id === 'gravity-maze' ? ['{projectRoot}/dist'] : ['{projectRoot}/bundle.js', '{projectRoot}/bundle.js.map'];
     if (id === 'entanglement-path') outputs.push('{projectRoot}/terrain-raster.worker.js', '{projectRoot}/terrain-raster.worker.js.map');
+    if (id === 'jigsaw-puzzle') outputs.push('{projectRoot}/hya-import.worker.js', '{projectRoot}/hya-import.worker.js.map');
     if (id === 'frontline-fps') outputs.push('{projectRoot}/server/dist/server.mjs', '{projectRoot}/server/dist/server.mjs.map');
     if (id === 'guobiao-mahjong') outputs.push(
       '{projectRoot}/ai/mahjong.worker.js', '{projectRoot}/ai/mahjong.worker.js.map',
@@ -104,7 +105,7 @@ test('real repository has one owner per suite, complete packages and explicit ca
       assert.equal(pkg.dependencies[name], undefined, 'runtime candidate must not be shadowed by a pinned workspace copy');
     }
   }
-  for (const file of ['terrain-raster.worker.js', 'terrain-raster.worker.js.map', atlasOutputFile]) {
+  for (const file of ['terrain-raster.worker.js', 'terrain-raster.worker.js.map', 'hya-import.worker.js', 'hya-import.worker.js.map', atlasOutputFile]) {
     assert.ok(nx.namedInputs.default.includes(`!{projectRoot}/${file}`), 'generated files must not invalidate their own cache inputs');
   }
   if (plan.phase === 'full') {
@@ -122,4 +123,12 @@ test('Mahjong worker outputs restore from cache without hashing generated code o
 
 test('Mahjong build isolates all three workers before its page and retains strict output markers',async()=>{
   const {workspaceBuildStages}=await import('../../scripts/workspace-build.mjs'),stages=workspaceBuildStages('guobiao-mahjong');assert.equal(stages.length,4);assert.equal(new Set(stages.map(s=>s.entry)).size,4);assert.ok(stages.slice(0,3).every(s=>s.entry.endsWith('.worker.ts')&&s.outputs.length===1&&s.outputs[0].endsWith('.worker.js')));assert.equal(stages.at(-1).entry,'games/guobiao-mahjong/main.ts');assert.deepEqual(stages.at(-1).outputs,['games/guobiao-mahjong/bundle.js']);assert.deepEqual(workspaceBuildStages('platform'),[{entry:null,outputs:['site']}]);assert.deepEqual(workspaceBuildStages('gravity-maze'),[{entry:null,outputs:['games/gravity-maze/dist']}]);assert.throws(()=>workspaceBuildStages('../escape'));
+});
+
+test('HYA import worker builds before the puzzle and restores with its cached bundle', async () => {
+  const { workspaceBuildStages } = await import('../../scripts/workspace-build.mjs');
+  assert.deepEqual(workspaceBuildStages('jigsaw-puzzle'), [
+    { entry: 'games/jigsaw-puzzle/media/hyaImport.worker.ts', outputs: ['games/jigsaw-puzzle/hya-import.worker.js'] },
+    { entry: 'games/jigsaw-puzzle/main.ts', outputs: ['games/jigsaw-puzzle/bundle.js'] },
+  ]);
 });

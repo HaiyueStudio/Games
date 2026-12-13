@@ -15,7 +15,7 @@
     "@tensorflow/tfjs": "4.22.0",
     "@tensorflow/tfjs-backend-wasm": "4.22.0",
     "@tensorflow/tfjs-backend-webgpu": "4.22.0",
-    "fflate": "0.8.2"
+    "fflate": "0.8.4"
   },
   "peerDependencies": {
     "@haiyue/animation-spec": "*",

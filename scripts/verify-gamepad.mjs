@@ -8,12 +8,15 @@ import { createPortablePixelRecord, comparePortablePixelRecords } from '../../En
 import { decodePng } from '../../Engine/scripts/visual-regression/png.mjs';
 import { runRollupOnce } from './shared-rollup-runner.mjs';
 import { rotateSimulatorCamera } from './simulator-camera.mjs';
+import { verificationSelection, includesVerificationCase } from './gamepad-cases.mjs';
 
 const root = resolve(import.meta.dirname, '..'), output = resolve(root, 'artifacts/gamepad');
+const selection = verificationSelection(process.env);
+if (selection.usesWorkshop && !existsSync(resolve(selection.sample))) throw new Error('JIGSAW_HYA_SAMPLE does not exist: ' + selection.sample);
 const catalog = JSON.parse(readFileSync(resolve(root, 'games/manifest.json'), 'utf8')).entries.filter(entry=>entry.launcher!==false);
 const catalogCount = catalog.length;
 mkdirSync(output, { recursive: true });
-if (!process.env.GAMEPAD_CASE || process.env.GAMEPAD_CASE.split(',').includes('input')) await runRollupOnce({cwd:root,config:'rollup.gamepad-fixture.config.js',expectedOutputs:['artifacts/gamepad/fixture.js'],label:'gamepad input fixture',timeoutMs:120000});
+if (includesVerificationCase(selection, 'input')) await runRollupOnce({cwd:root,config:'rollup.gamepad-fixture.config.js',expectedOutputs:['artifacts/gamepad/fixture.js'],label:'gamepad input fixture',timeoutMs:120000});
 const delay = ms => new Promise(done => setTimeout(done, ms));
 const mock = `
 if(window===top)window.__pads=[];
@@ -59,7 +62,7 @@ const provenance = {
 };
 
 async function run(name, fixture, query, exercise) {
-  if(process.env.GAMEPAD_CASE && !process.env.GAMEPAD_CASE.split(',').includes(name))return;
+  if(!includesVerificationCase(selection, name))return;
   const checks = [];
   const gameId = /^games\/([^/]+)\/index\.html$/.exec(fixture)?.[1];
   const entry = gameId ? `games/${gameId}/${gameId==='gravity-maze'?'dist/':''}bundle.js` : null;
@@ -72,7 +75,7 @@ async function run(name, fixture, query, exercise) {
   if (name === 'lobby-glass') sourceInputs.push('games/test/fixtures/launcher/glass-checker.svg');
   sourceInputs.push('games/gamepad/connections.ts', 'games/gamepad/connectionMonitor.ts', 'games/gamepad/ui/ConnectionNotifications.ts', 'games/gamepad/ui/connectionNoticeArt.ts');
   if (gameId === 'jigsaw-puzzle') sourceInputs.push('games/test/fixtures/jigsaw/portrait.svg', 'games/test/fixtures/jigsaw/broken.svg', 'games/test/fixtures/jigsaw/rim-colors.svg', 'games/save/SingleSlotGameSave.ts',
-    'scripts/verify-gamepad.mjs',
+    'scripts/verify-gamepad.mjs', 'scripts/gamepad-cases.mjs',
     'games/test/fixtures/jigsaw/native-hya.json', 'scripts/wallpaper-engine/formats.mjs', 'scripts/wallpaper-engine/convert.mjs', 'scripts/convert-wallpaper-hya.mjs',
     'scripts/wallpaper-engine/cloud-motion.mjs', 'scripts/wallpaper-engine/decode-image.mjs', 'scripts/wallpaper-engine/decode-image.ps1', 'scripts/wallpaper-engine/profiles/2020800180.json',
     'games/jigsaw-puzzle/assets/wood-ui.png', 'games/jigsaw-puzzle/assets/wood-ui.provenance.json', 'games/session/audio.ts', 'scripts/generate-jigsaw-audio.mjs',
@@ -1854,11 +1857,21 @@ await run('jigsaw-hya','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:10
     await loadEffect('water',{kind:'displacement',normal:'normal',mask:'mask',strength:.15,normalScale:[1,1],secondaryScale:1.333,flow1:[1,0],flow2:[-.4,0]});await controls.button('preview');
     const water=await sample();await delay(350);const moved=await sample();await controls.button('preview');
     check(diff(water,moved,4,26)<.5&&diff(water,moved,38,60)>2,'scrolling normals animate the masked area while unmasked pixels remain fixed');
+    // Inline effect tracks must not be mistaken for an immutable background prefix.
+    const blue=Buffer.alloc(8*8*4);for(let i=0;i<blue.length;i+=4)blue.set([0,0,255,255],i);
+    Object.assign(source,{duration:4,resources:[resource('art',8,8,blue)],nodes:[{id:'art',transform:{position:[32,32]},components:[{type:'sprite2d',resource:'art',size:[64,64]}],effects:[{kind:'opacity',opacity:0,opacityTrack:{times:[0,1],values:[0,1],valueSize:1,interpolation:'linear'}}]}]});
+    const opacityPixels=[];
+    for(const cached of [false,true]){await loadEffect(cached?'opacity-cache':'opacity-control',cached?{kind:'local-contrast',strength:0,radius:6,sigma:3}:undefined);await until('__jigsaw.hya.time>1.2','inline opacity reaches its final value');opacityPixels.push(await evaluate('__jigsawReadPixel(32,32)'));}
+    check(opacityPixels.every(pixel=>pixel[2]>250&&pixel[0]<2&&pixel[1]<2&&pixel[3]===255)&&await evaluate('__jigsaw.hya.effects.every(effect=>effect.cachedFrames===0)'),'inline node opacity remains animated with image effects and agrees with uncached native pixels');
   }
-  if(process.env.JIGSAW_HYA_SAMPLE){
-    const sample=resolve(process.env.JIGSAW_HYA_SAMPLE),bytes=readFileSync(sample);
+  if(selection.sample){
+    const sample=resolve(selection.sample),bytes=readFileSync(sample);
     const trackAudio='window.__hyaAudio=[];window.__hyaSeeks=0;window.Audio=new Proxy(window.Audio,{construct(target,args){const element=Reflect.construct(target,args);const descriptor=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,"currentTime");Object.defineProperty(element,"currentTime",{get(){return descriptor.get.call(this)},set(value){window.__hyaSeeks++;descriptor.set.call(this,value)}});window.__hyaAudio.push(element);return element;}});';
-    await cdp.call('Page.addScriptToEvaluateOnNewDocument',{source:trackAudio});await evaluate(trackAudio);await upload(sample);
+    await cdp.call('Page.addScriptToEvaluateOnNewDocument',{source:trackAudio});await evaluate(trackAudio);
+    await evaluate('(()=>{window.__hyaImportProfile={start:performance.now(),longTasks:[],frames:0};window.__hyaImportSampling=true;const sample=()=>{if(__hyaImportSampling){__hyaImportProfile.frames++;requestAnimationFrame(sample)}};requestAnimationFrame(sample);window.__hyaImportObserver=new PerformanceObserver(list=>__hyaImportProfile.longTasks.push(...list.getEntries().map(e=>e.duration)));__hyaImportObserver.observe({type:"longtask",buffered:false})})()');
+    await upload(sample);await delay(100);
+    const importProfile=await evaluate('(()=>{__hyaImportSampling=false;__hyaImportObserver.disconnect();return {...__hyaImportProfile,elapsed:performance.now()-__hyaImportProfile.start}})()');
+    writeFileSync(resolve(output,'hya-import-'+(process.env.JIGSAW_HYA_PROFILE||'workshop')+'.json'),JSON.stringify({bytes:bytes.length,...importProfile},null,2));
     check(await evaluate('__jigsaw.image.width===1400 && __jigsaw.hya.nodeCount>=10 && __jigsaw.hya.failedResourceCount===0'),'converted Workshop scene loads the original 4K artwork and native particle nodes');
     await controls.button('preview');await capture('jigsaw-workshop-hya-preview');await controls.button('preview');await capture('jigsaw-workshop-hya-puzzle');
     const time=await evaluate('__jigsaw.hya.time');await delay(180);check(await evaluate(`__jigsaw.hya.time>${time}`),'converted Workshop particles animate in the real game');
@@ -1897,6 +1910,13 @@ await run('jigsaw-hya','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:10
   const doc=await cdp.call('DOM.getDocument'),input=await cdp.call('DOM.querySelector',{nodeId:doc.result.root.nodeId,selector:'#image-upload'});await cdp.call('DOM.setFileInputFiles',{nodeId:input.result.nodeId,files:[broken]});
   await until('!__jigsaw.busy && !!__jigsaw.importError','broken HYA rejected');
   check(JSON.stringify(await evaluate('__jigsaw.groups'))===beforeBad && await evaluate('!!__jigsaw.hya&&!__jigsaw.hya.disposed'),'failed import preserves the current native animation and puzzle');
+  // GameScope captures its Worker subclass at mount; fail the inherited transport itself.
+  await evaluate('window.__originalHyaWorkerPost=Worker.prototype.postMessage;Worker.prototype.postMessage=function(message,...args){if(message?.operation==="import")throw new Error("HYA worker transport disabled for verification");return __originalHyaWorkerPost.call(this,message,...args)}');
+  try{
+    await cdp.call('DOM.setFileInputFiles',{nodeId:input.result.nodeId,files:[fixture]});
+    await until('!__jigsaw.busy && /worker/i.test(__jigsaw.importError||"")','worker transport failure is reported');
+    check(JSON.stringify(await evaluate('__jigsaw.groups'))===beforeBad&&await evaluate('!!__jigsaw.hya&&!__jigsaw.hya.disposed'),'failed worker transport preserves the current puzzle and reports failure without synchronous parsing');
+  }finally{await evaluate('Worker.prototype.postMessage=window.__originalHyaWorkerPost;delete window.__originalHyaWorkerPost');}
   await evaluate('dispatchEvent(new PageTransitionEvent("pagehide",{persisted:false}))');
   check(await evaluate('__jigsaw.hya.disposed && __jigsawGpu.textures.live===0 && __jigsawGpu.buffers.live===0'),'leaving disposes the offscreen HYA target and owned wallpaper buffers');
 });
@@ -1905,7 +1925,7 @@ await run('jigsaw-hya-motion','games/jigsaw-puzzle/index.html',{gamepadVerify:1,
   await until('window.__jigsaw?.ready && !__jigsaw.busy','initial puzzle');
   const controls=await jigsawControls({evaluate,cdp});
   const {parseAnimation,encodeAnimationBinary,HYA_IMAGE_EFFECTS_EXTENSION_ID:ID}=await import('@haiyue/animation-spec');
-  const source=parseAnimation(new Uint8Array(readFileSync(process.env.JIGSAW_HYA_SAMPLE)).buffer),results={};
+  const source=parseAnimation(new Uint8Array(readFileSync(selection.sample)).buffer),results={};
   const fog=source.nodes.find(n=>n.name==='Fog 1').components[0];
   check(fog.dynamics.flipbook.mode==='lifetime'&&fog.dynamics.flipbook.blend&&fog.dynamics.opacityOverLife.at(-1)===0,'cloud particles blend over their life and fade out instead of looping rapidly or popping');
   const flames=source.nodes.filter(n=>n.name?.startsWith('Torch')).flatMap(n=>n.components??[]);
@@ -1933,7 +1953,7 @@ await run('jigsaw-hya-motion','games/jigsaw-puzzle/index.html',{gamepadVerify:1,
 await run('jigsaw-hya-clouds','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1042},async({evaluate,until,check,cdp})=>{
   await until('window.__jigsaw?.ready && !__jigsaw.busy','initial puzzle');
   const {parseAnimation,encodeAnimationBinary,HYA_IMAGE_EFFECTS_EXTENSION_ID:ID}=await import('@haiyue/animation-spec');
-  const bytes=readFileSync(process.env.JIGSAW_HYA_SAMPLE),source=parseAnimation(new Uint8Array(bytes).buffer),measurements={sourceSha256:createHash('sha256').update(bytes).digest('hex'),layers:{}};
+  const bytes=readFileSync(selection.sample),source=parseAnimation(new Uint8Array(bytes).buffer),measurements={sourceSha256:createHash('sha256').update(bytes).digest('hex'),layers:{}};
   check(source.nodes.filter(n=>n.id.startsWith('cloud-drift-')).length===3&&source.nodes.filter(n=>n.id.startsWith('cloud-mist-')).length===2,'authored material includes three cloud banks and left/right residual mist');
   const upload=async(file)=>{const doc=await cdp.call('DOM.getDocument'),input=await cdp.call('DOM.querySelector',{nodeId:doc.result.root.nodeId,selector:'#image-upload'});await cdp.call('DOM.setFileInputFiles',{nodeId:input.result.nodeId,files:[file]});await until('!__jigsaw.busy&&!!__jigsaw.hya','isolated cloud material loaded');check(!await evaluate('__jigsaw.importError'),'isolated material loads without errors');};
   const read=async(name,atlas=false)=>{const url=await evaluate(`__jigsawReadFrame(${atlas})`),png=Buffer.from(url.slice(url.indexOf(',')+1),'base64');writeFileSync(resolve(output,'clouds-'+name+'.png'),png);return decodePng(png);};
@@ -1947,7 +1967,7 @@ await run('jigsaw-hya-clouds','games/jigsaw-puzzle/index.html',{gamepadVerify:1,
     for(const region of layer==='drift'?['cloud']:['leftMist','rightMist'])for(const target of ['native','atlas'])check(measurements.layers[layer][region][target].mean>.08,layer+' animates '+region+' in '+target+' with image displacement disabled');
     check(measurements.layers[layer].tree.native.mean===0&&measurements.layers[layer].rock.native.mean===0,layer+' leaves distant tree and upper rocks fixed');
   }
-  writeFileSync(resolve(output,'clouds-motion.json'),JSON.stringify({...provenance,...measurements},null,2));await upload(resolve(process.env.JIGSAW_HYA_SAMPLE));
+  writeFileSync(resolve(output,'clouds-motion.json'),JSON.stringify({...provenance,...measurements},null,2));await upload(resolve(selection.sample));
 });
 
 await run('jigsaw-hya-resolution','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1042},async({evaluate,until,check,cdp})=>{

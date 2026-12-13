@@ -25,7 +25,9 @@
       "build": {
         "outputs": [
           "{projectRoot}/bundle.js",
-          "{projectRoot}/bundle.js.map"
+          "{projectRoot}/bundle.js.map",
+          "{projectRoot}/hya-import.worker.js",
+          "{projectRoot}/hya-import.worker.js.map"
         ]
       },
       "test": {
@@ -35,6 +37,8 @@
           "testGlobals",
           "{workspaceRoot}/games/test/jigsaw-audio.test.mjs",
           "{workspaceRoot}/games/test/jigsaw-cloud-motion.test.mjs",
+          "{workspaceRoot}/games/test/jigsaw-converter-diagnostics.test.mjs",
+          "{workspaceRoot}/games/test/jigsaw-hya-import.test.mjs",
           "{workspaceRoot}/games/test/jigsaw-puzzle.test.mjs",
           "{workspaceRoot}/games/test/jigsaw-save.test.mjs"
         ]

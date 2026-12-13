@@ -12,6 +12,8 @@
       "!{projectRoot}/assets/atlas.build.png",
       "!{projectRoot}/terrain-raster.worker.js",
       "!{projectRoot}/terrain-raster.worker.js.map",
+      "!{projectRoot}/hya-import.worker.js",
+      "!{projectRoot}/hya-import.worker.js.map",
       "!{projectRoot}/dist/**/*",
       "!{projectRoot}/server/dist/**/*",
       "!{projectRoot}/server/node_modules/**/*",

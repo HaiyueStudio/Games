@@ -38,13 +38,14 @@ test('Pages deployment validates games and uploads the generated site', () => {
   const workflow = read('.github', 'workflows', 'deploy-pages.yml');
 
   assert.equal(packageJson.scripts['preview:build'], 'node scripts/build-preview-site.mjs');
-  assert.doesNotMatch(
-    workflow,
-    /repository: HaiyueStudio\/UI|npm run (?:deps:local|pack:candidates?|build:engine)/,
-    'Pages must use the locked npm releases without replacing them with sibling candidates',
-  );
-  assert.match(workflow, /repository: HaiyueStudio\/Engine\r?\n\s+ref: master\r?\n\s+path: Engine/,
-    'shared test helpers still require the Engine checkout, without installing its candidate packages');
+  assert.doesNotMatch(workflow, /repository: HaiyueStudio\/UI|ref: master/);
+  assert.match(workflow, /node scripts\/engine-candidate.mjs select/);
+  assert.match(workflow, /repository: \$\{\{ steps.engine.outputs.repository \}\}/);
+  assert.match(workflow, /ref: \$\{\{ steps.engine.outputs.commit \}\}/);
+  assert.match(workflow, /npm run pack:candidates/);
+  assert.match(workflow, /npm run deps:local -- --engine-only/);
+  assert.match(workflow, /node scripts\/engine-candidate.mjs verify/,
+    'candidate packages must match their frozen source identity and expose required HYA capabilities');
   assert.match(workflow, /cache-dependency-path: Games\/package-lock\.json/);
   assert.match(workflow, /working-directory: Games\r?\n\s+run: npm ci/);
   const uploadOffset = workflow.indexOf('actions/upload-pages-artifact@');
@@ -73,4 +74,13 @@ test('Pages deployment validates games and uploads the generated site', () => {
   assert.match(workflow, /npm run build\n/);
   assert.match(workflow, /npm run preview:build/);
   assert.match(workflow, /path: Games\/artifacts\/pages/);
+});
+
+test('development runtime selection rejects moving refs, foreign repositories and missing HYA exports', async () => {
+  const { parseEngineCandidate, assertHyaCapabilities } = await import('../../scripts/engine-candidate.mjs');
+  const candidate = JSON.parse(read('config', 'engine-candidate.json'));
+  assert.match(parseEngineCandidate(candidate).commit, /^[a-f0-9]{40}$/);
+  for (const value of [{ ...candidate, commit: 'master' }, { ...candidate, repository: 'unreviewed/Engine' }, { ...candidate, extra: true }]) assert.throws(() => parseEngineCandidate(value));
+  assert.throws(() => assertHyaCapabilities({}, {}), /lacks required HYA/);
+  assert.doesNotThrow(() => assertHyaCapabilities({ HYA_IMAGE_EFFECTS_EXTENSION_ID: 'org.haiyue.image-effects@1', HYA_PARTICLE_DYNAMICS_EXTENSION_ID: 'org.haiyue.particle-dynamics@1' }, { HyaImageEffectsSystem() {} }));
 });

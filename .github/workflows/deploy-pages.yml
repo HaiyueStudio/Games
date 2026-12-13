@@ -22,12 +22,18 @@ jobs:
         with:
           path: Games
 
-      # Tests share PNG decoding and GPU audit helpers; runtime packages come from npm.
-      - name: Check out Engine test helpers
+      - name: Select reviewed Engine candidate
+        id: engine
+        working-directory: Games
+        run: node scripts/engine-candidate.mjs select
+
+      # The HYA capability is still in development. Freeze its public package source,
+      # including shared test helpers, instead of depending on a developer's overlay.
+      - name: Check out reviewed Engine source
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
-          repository: HaiyueStudio/Engine
-          ref: master
+          repository: ${{ steps.engine.outputs.repository }}
+          ref: ${{ steps.engine.outputs.commit }}
           path: Engine
 
       - name: Set up Node.js
@@ -40,6 +46,22 @@ jobs:
       - name: Install Games dependencies
         working-directory: Games
         run: npm ci
+
+      - name: Build reviewed Engine public packages
+        working-directory: Engine
+        run: |
+          npm ci
+          npm run build -w ./shader-language
+          npm run build -w ./engine
+          npm run build -w ./animation-spec
+          npm run build -w ./extensions
+          npm run pack:candidates
+
+      - name: Install and verify reviewed runtime candidate
+        working-directory: Games
+        run: |
+          npm run deps:local -- --engine-only
+          node scripts/engine-candidate.mjs verify
 
       - name: Validate and build games
         working-directory: Games

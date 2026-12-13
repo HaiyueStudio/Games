@@ -31,6 +31,7 @@
           "{workspaceRoot}/games/test/dev-rollup-runner.test.mjs",
           "{workspaceRoot}/games/test/game-layout.test.mjs",
           "{workspaceRoot}/games/test/game-module-build.test.mjs",
+          "{workspaceRoot}/games/test/gamepad-verification-policy.test.mjs",
           "{workspaceRoot}/games/test/games-rendering-defaults.test.mjs",
           "{workspaceRoot}/games/test/pages-preview.test.mjs",
           "{workspaceRoot}/games/test/render3d-system-policy.test.mjs",

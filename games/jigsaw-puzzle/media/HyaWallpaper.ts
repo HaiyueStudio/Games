@@ -1,10 +1,9 @@
 import { Camera2D, Entity, Scene, Transform2D, type HaiyueEngine } from '@haiyue/engine';
 import { RttEngine } from '@haiyue/engine/rtt';
 import { Particle2DRenderSystem, Particle2DSystem } from '@haiyue/engine/systems';
-import { HYA_IMAGE_EFFECTS_EXTENSION_ID } from '@haiyue/animation-spec';
+import type { ParsedAnimation } from '@haiyue/animation-spec';
 import { Animation2DComponent, Animation2DRenderSystem, Animation2DSystem, Animation2DExtensionRegistry, AnimationAudioResources, HyaImageEffectsSystem } from '@haiyue/extensions/animation';
-import { readHyaWallpaper } from './hyaSource';
-import type { SavedHya } from './settings';
+import { planHyaRendering } from './hyaAdmission';
 
 /** One Engine-owned offscreen scene shared by every puzzle piece; no per-frame GPU readback. */
 export class HyaWallpaper {
@@ -22,10 +21,8 @@ export class HyaWallpaper {
   private disposed = false;
   get texture(): GPUTexture { return this.target.colorTexture; }
   get revision(): number { return this.frames; }
-  private constructor(engine: HaiyueEngine, source: SavedHya) {
-    const document = readHyaWallpaper(source), limit = Math.min(4096, engine.device.limits.maxTextureDimension2D);
-    const ratio = Math.min(1, limit / Math.max(document.canvas.width, document.canvas.height));
-    const width = Math.max(1, Math.round(document.canvas.width * ratio)), height = Math.max(1, Math.round(document.canvas.height * ratio));
+  private constructor(engine: HaiyueEngine, document: ParsedAnimation) {
+    const { width, height, staticContent } = planHyaRendering(document, engine.device.limits.maxTextureDimension2D);
     // Native 2D and imported effects operate on encoded color. Encode exactly once at presentation.
     this.target = new RttEngine(engine, width, height, { r: 0, g: 0, b: 0, a: 1 }, 'Jigsaw HYA', undefined, 'rgba8unorm');
     const camera = new Entity('HYA wallpaper camera').addComponent(new Camera2D({ width, height, designWidth: document.canvas.width, designHeight: document.canvas.height, viewportMode: 'fit' }));
@@ -37,17 +34,15 @@ export class HyaWallpaper {
     this.scene.addSystem(new Animation2DRenderSystem(this.target, camera, { loadOp: 'clear' }));
     this.scene.addSystem(new Particle2DRenderSystem(this.target, camera, { loadOp: 'load', priority: 10 }));
     for (const stage of ['content', 'composition'] as const) {
-      const staticInput = stage === 'content' && document.tracks.length === 0
-        && Object.keys(document.extensions).every(id => id === HYA_IMAGE_EFFECTS_EXTENSION_ID)
-        && document.nodes.every(node => (node.start ?? 0) === 0 && (node.duration ?? document.duration) >= document.duration
-          && (node.components ?? []).every(c => c.type === 'particle2d' || c.type === 'audio' || c.type === 'sprite2d' && !c.uvRectTrack));
+      const staticInput = stage === 'content' && staticContent;
       const effect = new HyaImageEffectsSystem(this.target, this.animation, { stage, staticInput, target: () => this.texture, ...(engine.assetManager ? { assetManager: engine.assetManager } : {}) });
       this.effects.push(effect); this.scene.addSystem(effect);
     }
     this.scene.add(new Entity('HYA source').addComponent(new Transform2D()).addComponent(this.animation));
   }
-  static async load(engine: HaiyueEngine, source: SavedHya, signal: AbortSignal): Promise<HyaWallpaper> {
-    const owner = new HyaWallpaper(engine, source);
+  static async load(engine: HaiyueEngine, document: ParsedAnimation, signal: AbortSignal): Promise<HyaWallpaper> {
+    if (signal.aborted) throw new DOMException('HYA 加载已取消', 'AbortError');
+    const owner = new HyaWallpaper(engine, document);
     const cancel = () => owner.destroy(); signal.addEventListener('abort', cancel, { once: true });
     try {
       await Promise.all(owner.effects.map(effect => effect.ready));

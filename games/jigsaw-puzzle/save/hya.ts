@@ -1,9 +1,10 @@
 import { ANIMATION_FORMAT, ANIMATION_VERSION, AnimationExtensionRegistry, decodeAnimationBinary, encodeAnimationBinary } from '@haiyue/animation-spec';
 import { isJigsawSaveData, type JigsawSaveData } from './saveState';
-import { saveHyaWallpaper } from '../media/hyaSource';
+import { encodeSavedHya, validateHyaWallpaper } from '../media/hyaSource';
+import { MAX_HYA_IMPORT_BYTES } from '../media/hyaImportProtocol';
 
 export const JIGSAW_HYA_EXTENSION = 'org.haiyue.jigsaw-wallpaper@1';
-export const MAX_HYA_BYTES = 60 * 1024 * 1024;
+export const MAX_HYA_BYTES = MAX_HYA_IMPORT_BYTES;
 const extensions = new AnimationExtensionRegistry();
 extensions.register({ id: JIGSAW_HYA_EXTENSION, validateDocument(data, context) { if (!isJigsawSaveData(data)) context.fail('拼图 HYA 内容无效'); } });
 const options = { maxInputBytes: MAX_HYA_BYTES, maxMetadataBytes: MAX_HYA_BYTES, extensions };
@@ -16,6 +17,9 @@ export function encodeJigsawHya(data: JigsawSaveData): Uint8Array {
 export function decodeJigsawHya(bytes: Uint8Array): JigsawSaveData {
   if (bytes.byteLength > MAX_HYA_BYTES) throw new Error('HYA 文件超过 60 MB');
   const document = decodeAnimationBinary(bytes.slice().buffer, options);
+  return readPuzzleSave(document);
+}
+function readPuzzleSave(document: ReturnType<typeof decodeAnimationBinary>): JigsawSaveData {
   if (!document.extensionsRequired.includes(JIGSAW_HYA_EXTENSION)) throw new Error('请选择星拼图导出的 HYA 文件');
   const data: unknown = document.extensions[JIGSAW_HYA_EXTENSION];
   if (!isJigsawSaveData(data)) throw new Error('拼图 HYA 内容无效');
@@ -24,6 +28,7 @@ export function decodeJigsawHya(bytes: Uint8Array): JigsawSaveData {
 export function decodePuzzleHya(bytes: Uint8Array) {
   if (bytes.byteLength > MAX_HYA_BYTES) throw new Error('HYA 文件超过 60 MB');
   const document = decodeAnimationBinary(bytes.slice().buffer, options);
-  if (document.extensionsRequired?.includes(JIGSAW_HYA_EXTENSION)) return { kind: 'puzzle' as const, saved: decodeJigsawHya(bytes) };
-  return { kind: 'animation' as const, animation: saveHyaWallpaper(bytes) };
+  if (document.extensionsRequired?.includes(JIGSAW_HYA_EXTENSION)) return { kind: 'puzzle' as const, saved: readPuzzleSave(document) };
+  validateHyaWallpaper(document);
+  return { kind: 'animation' as const, animation: encodeSavedHya(bytes), document };
 }

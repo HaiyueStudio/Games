@@ -13,7 +13,7 @@ are `^22.22.2 || ^24.15.0 || ^26.0.0`.
 | `@haiyue/games-platform` | `games/launcher` | Lobby, host, shared runtime, input, save, session and simulator |
 | `@haiyue/games-tooling` | `packages/tooling` | Repository policy and infrastructure tests; no build output |
 
-The current workspace set contains 33 games and these two support packages. Shared
+The current workspace set contains 35 games and these two support packages. Shared
 sources remain in their original directories: the existing session, input and
 launcher references form a single platform task rather than circular packages.
 All games depend on that package. Ink Pinball also depends on Pinball, and Pad
@@ -74,7 +74,8 @@ miss. Imported game dependencies are included through dependency inputs.
 Generated bundles, maps, lazy chunks, artifacts and cache files are excluded.
 
 Outputs are per-game `bundle.js` and its map, Entanglement Path's additional
-`terrain-raster.worker.js` and its map, Mahjong's `ai/mahjong.worker.js` and its map, Gravity Maze's `dist` directory
+`terrain-raster.worker.js` and its map, Star Jigsaw's `hya-import.worker.js` and its map,
+Mahjong's `ai/mahjong.worker.js` and its map, Gravity Maze's `dist` directory
 (including lazy chunks), and the platform's host, lobby, simulator and shared core
 chunks. Repeating a task replays the cached result; deleting these generated
 outputs restores them from cache. No source or art is restored over working edits.
@@ -87,6 +88,31 @@ metadata. The workflow therefore leaves task cache storage local.
 To bypass caching for a diagnostic run, use
 `npx lerna run build --scope @haiyue/game-2048 --skip-nx-cache`.
 After dependency overlays, `npm ci` restores the committed dependency set.
+
+## Reviewed Engine candidate for Pages
+
+The new HYA runtime is still a development capability. The published dependency versions in
+`package-lock.json` alone do not provide this capability. Pages reads the exact repository and
+40-character commit from `config/engine-candidate.json`, checks out that Engine revision beside
+Games, builds its four public packages and runs `pack:candidates`. It then installs the Engine,
+Spec and Extensions tarballs with `npm run deps:local -- --engine-only` and runs
+`node scripts/engine-candidate.mjs verify` before Games type checking, tests and builds.
+The verifier checks the clean source revision, installed package identity and required HYA exports;
+it records the selected identity in `artifacts/runtime-candidate.json`. UI and the independent
+published controller aliases retain their existing installation policy.
+
+The candidate commit must be updated to the reviewed Engine fix commit before final validation.
+It is a frozen source identity, not a moving branch name. This workflow does not publish the
+candidate to npm or rewrite the published-version Games lockfile. A local `npm ci` restores the
+published packages, so developers using HYA must rebuild/install the reviewed candidate again.
+The workflow implementation is present; completion of a particular Pages run must be established
+from that run rather than inferred from a successful local candidate build.
+
+Star Jigsaw also builds `hya-import.worker.js` before its game bundle. Import, saved-material
+restoration and portable-HYA export use this dedicated worker with bounded messages and explicit
+cancellation; there is no synchronous parser fallback. Its worker output and map participate in
+the game task's output/cache contract and preview assembly. See
+[`games/jigsaw-puzzle/HYA.md`](games/jigsaw-puzzle/HYA.md) for admission limits and private-corpus checks.
 
 ## Adding a game or test
 

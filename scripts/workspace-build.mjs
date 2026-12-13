@@ -11,5 +11,9 @@ export function workspaceBuildStages(id){
     ['games/guobiao-mahjong/ai/coach.worker.ts','games/guobiao-mahjong/ai/coach.worker.js'],
     ['games/guobiao-mahjong/main.ts','games/guobiao-mahjong/bundle.js'],
   ].map(([entry,output])=>({entry,outputs:[output]}));
+  if(id==='jigsaw-puzzle')return [
+    {entry:'games/jigsaw-puzzle/media/hyaImport.worker.ts',outputs:['games/jigsaw-puzzle/hya-import.worker.js']},
+    {entry:'games/jigsaw-puzzle/main.ts',outputs:['games/jigsaw-puzzle/bundle.js']},
+  ];
   return [{entry:null,outputs:[id==='platform'?'site':id==='gravity-maze'?'games/gravity-maze/dist':`games/${id}/bundle.js`]}];
 }
