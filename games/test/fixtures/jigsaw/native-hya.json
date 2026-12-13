@@ -1,0 +1,15 @@
+{
+  "format": "haiyue-animation",
+  "version": "1.0",
+  "name": "Native HYA fixture",
+  "canvas": { "width": 600, "height": 400, "coordinateSystem": "screen-y-down" },
+  "duration": 2,
+  "frameRate": 30,
+  "endBehavior": "loop",
+  "nodes": [
+    { "id": "background", "transform": { "position": [300, 200] }, "components": [{ "type": "shape2d", "shape": "rect", "size": [600, 400], "fill": [0.05, 0.1, 0.2, 1] }] },
+    { "id": "moving", "transform": { "position": [80, 160] }, "components": [{ "type": "shape2d", "shape": "rect", "size": [110, 90], "fill": [1, 0.2, 0.05, 1] }] },
+    { "id": "particles", "transform": { "position": [300, 300] }, "components": [{ "type": "particle2d", "maxParticles": 32, "emissionRate": 16, "burst": 8, "seed": 1042, "lifetime": [0.5, 1], "speed": [20, 40], "angle": [-2.5, -0.6], "startSize": [3, 8], "endSize": [1, 2], "startColor": [0.2, 0.8, 1, 0.8], "endColor": [0.2, 0.8, 1, 0], "blendMode": "additive" }] }
+  ],
+  "tracks": [{ "node": "moving", "property": "position", "interpolation": "linear", "times": [0, 1, 2], "values": [80, 160, 520, 160, 80, 160] }]
+}

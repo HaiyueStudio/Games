@@ -10,7 +10,8 @@ const candidateDescriptors = [
   { packageDirectory: '../Engine/extensions', candidateDirectory: '../Engine/.artifacts/packages', packageName: '@haiyue/extensions' },
   { packageDirectory: '../UI', candidateDirectory: '../UI/.artifacts/packages', packageName: '@haiyue/ui' },
 ];
-const candidates = candidateDescriptors.map(findCandidate);
+const engineOnly = process.argv.includes('--engine-only');
+const candidates = candidateDescriptors.filter(candidate => !engineOnly || candidate.packageName !== '@haiyue/ui').map(findCandidate);
 
 const missing = candidates.filter(candidate => candidate.path === null);
 if (missing.length > 0) {
@@ -23,7 +24,7 @@ if (missing.length > 0) {
 
 const npmCli = process.env.npm_execpath;
 if (!npmCli) throw new Error('Run this bootstrap through `npm run deps:local`.');
-const result = spawnSync(process.execPath, [npmCli, 'install', '--no-save', '--package-lock=false', '--cache=.npm-cache', ...candidates.map(candidate => candidate.path)], {
+const result = spawnSync(process.execPath, [npmCli, 'install', '--no-save', '--package-lock=false', '--prefer-offline', '--no-audit', '--cache=.npm-cache', ...(process.argv.includes('--offline') ? ['--offline'] : []), ...(engineOnly ? ['--legacy-peer-deps'] : []), ...candidates.map(candidate => candidate.path)], {
   cwd: repositoryRoot,
   stdio: 'inherit',
 });

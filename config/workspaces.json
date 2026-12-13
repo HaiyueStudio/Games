@@ -251,6 +251,7 @@
     ],
     "jigsaw-puzzle": [
       "games/test/jigsaw-audio.test.mjs",
+      "games/test/jigsaw-cloud-motion.test.mjs",
       "games/test/jigsaw-puzzle.test.mjs",
       "games/test/jigsaw-save.test.mjs"
     ],

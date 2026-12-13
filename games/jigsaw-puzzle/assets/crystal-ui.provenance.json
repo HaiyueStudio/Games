@@ -1,0 +1,9 @@
+{
+  "mode": "built-in image_gen",
+  "asset": "crystal-ui.png",
+  "width": 1536,
+  "height": 1024,
+  "sha256": "551ba3caec10c0f611cc3f545fd2b66804ab8fee3c33dda85bc223ad1432298f",
+  "source": "exec-76cbe788-b204-4098-9730-1365c7ad9a43.png",
+  "prompt": "Use case: stylized-concept. Production game GUI nine-slice material atlas. Exactly 1536 x 1024 px, four full-width horizontal panels, each 1536 x 256 px, aligned precisely in four contiguous rows. For the elegant puzzle game Star Jigsaw, create an exquisite crystal / glazed glass skin with light refraction, pearlescent blue, lavender and mint highlights, translucent frosted interiors, beveled thick glass edges and delicate tiny prismatic facets. Row 1 y0-255: very pale luminous blue frosted glass toolbar/panel, quiet nearly uniform pale icy center with a hint of lavender, polished cool aqua borders. Row 2 y256-511: pale cyan clear crystal ordinary button, slightly raised bevel, quiet center for dark navy lettering to be added in code. Row 3 y512-767: iridescent lilac and sapphire crystal primary button, bright but soft pearl/lavender center, polished pale silver/cyan outline. Row 4 y768-1023: cool pale blue recessed frosted glass pressed button, subtle inward bevel. Every panel fills its entire row, small 16px corner rounding only, all border highlights stay inside 24px around each row's edges. Clean tactile luminous material, luxurious restrained handcrafted glass, front-on orthographic. Entire image opaque, no transparent gutters. No text, no letters, no labels, no UI layout, no icons, no objects, no wood, no dark background, no watermark."
+}

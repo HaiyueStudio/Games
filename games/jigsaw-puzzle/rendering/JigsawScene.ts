@@ -24,14 +24,17 @@ export class JigsawScene {
   private readonly materials: BasicMaterial[] = [];
   private readonly board: CartesianTransform3D;
   private readonly table: CartesianTransform3D;
+  private readonly tableMaterial: BasicMaterial;
+  private readonly boardMaterial: BasicMaterial;
+  private readonly animatedGuide: boolean;
   private readonly pane: { transform: CartesianTransform3D; material: BasicMaterial } | undefined;
   private readonly hitContext = document.createElement('canvas').getContext('2d')!;
-  constructor(private readonly engine: HaiyueEngine, readonly puzzle: Puzzle, private readonly textures: PieceTexture[], image: HTMLCanvasElement, private readonly deskTexture: HTMLCanvasElement, atlas?: WallpaperAtlas) {
+  constructor(private readonly engine: HaiyueEngine, readonly puzzle: Puzzle, private readonly textures: PieceTexture[], image: HTMLCanvasElement, private deskTexture: HTMLCanvasElement, atlas?: WallpaperAtlas) {
     const cameraEntity = new Entity('Jigsaw orthographic camera').addComponent(this.camera).addComponent(new CartesianTransform3D({ position: [0, 0, 1000] }));
     this.world.addEntity(cameraEntity);
-    const render = new Render3DSystem(engine, cameraEntity, { loadOp: 'clear' }); render.transparentSort = true;
+    const render = new Render3DSystem(engine, cameraEntity, { loadOp: 'clear', toneMapping: 'none' }); render.transparentSort = true;
     this.world.addSystem(render);
-    this.table = this.mesh('Oak tabletop', 1, 1, deskTexture).transform;
+    const table = this.mesh('Puzzle tabletop', 1, 1, deskTexture); this.table = table.transform; this.tableMaterial = table.material;
     const guide = document.createElement('canvas'); guide.width = image.width; guide.height = image.height;
     const glass = puzzle.cutStyle === 'glass', ctx = guide.getContext('2d')!;
     if (glass) {
@@ -59,7 +62,7 @@ export class JigsawScene {
     }
     const board = this.mesh('Image frame', puzzle.width, puzzle.height, !glass && atlas ? atlas.texture : guide, !glass ? atlas?.uv(puzzle.pieces.length) : undefined);
     if (!glass && atlas) board.material.color = [1, 1, 1, .14];
-    this.board = board.transform;
+    this.board = board.transform; this.boardMaterial = board.material; this.animatedGuide = !glass && !!atlas;
     for (const piece of puzzle.pieces) {
       const texture = textures[piece.id]!;
       const visual = this.mesh(`Piece ${piece.id}`, texture.width, texture.height, atlas?.texture ?? texture.canvas, atlas?.uv(piece.id));
@@ -68,6 +71,11 @@ export class JigsawScene {
     if (glass && atlas) this.pane = this.mesh('Whole glass pane', puzzle.width, puzzle.height, atlas.texture, atlas.uv(puzzle.pieces.length + 1));
     const integration = new RenderIntegration(engine, { label: 'Jigsaw.render' });
     this.world.addRuntimeIntegration(integration); integration.registerAll(this.world, () => ({ pass: 'shared' }));
+  }
+  setAppearance(texture: HTMLCanvasElement, crystal: boolean): void {
+    this.deskTexture = texture; this.tableMaterial.texture = texture;
+    this.boardMaterial.color = this.puzzle.cutStyle === 'glass' ? [1, 1, 1, 1]
+      : crystal ? [.75, .9, 1, this.animatedGuide ? .112 : .8] : [1, 1, 1, this.animatedGuide ? .14 : 1];
   }
   private mesh(name: string, width: number, height: number, texture: HTMLCanvasElement | GPUTexture, uv?: readonly number[]) {
     const transform = new CartesianTransform3D(), material = new BasicMaterial({ texture, blending: 'normal', depthWrite: false, cullMode: 'none' });

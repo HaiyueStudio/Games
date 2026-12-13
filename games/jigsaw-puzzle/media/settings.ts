@@ -2,6 +2,12 @@ export const EFFECTS = ['none', 'aurora', 'liquid', 'prism'] as const;
 export type Effect = typeof EFFECTS[number];
 export interface WallpaperSettings { effect: Effect; parallax: boolean; particles: boolean; speed: number; intensity: number }
 export interface SavedVideo { dataUrl: string }
+export interface SavedHya { dataUrl: string }
+export const MAX_NATIVE_HYA_BYTES = 24 * 1024 * 1024;
+export function isSavedHya(value: unknown): value is SavedHya {
+  return record(value) && typeof value.dataUrl === 'string' && value.dataUrl.length <= 34 * 1024 * 1024
+    && /^data:application\/vnd\.haiyue\.animation;base64,[A-Za-z0-9+/]+={0,2}$/.test(value.dataUrl);
+}
 export const defaultWallpaper = (): WallpaperSettings => ({ effect: 'none', parallax: false, particles: false, speed: 1, intensity: .65 });
 export const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 export function isWallpaper(v: unknown): v is WallpaperSettings {

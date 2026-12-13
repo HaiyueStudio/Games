@@ -34,6 +34,7 @@
           "^production",
           "testGlobals",
           "{workspaceRoot}/games/test/jigsaw-audio.test.mjs",
+          "{workspaceRoot}/games/test/jigsaw-cloud-motion.test.mjs",
           "{workspaceRoot}/games/test/jigsaw-puzzle.test.mjs",
           "{workspaceRoot}/games/test/jigsaw-save.test.mjs"
         ]

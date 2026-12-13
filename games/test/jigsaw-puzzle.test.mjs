@@ -5,6 +5,7 @@ registerHooks({ resolve(specifier, context, next) { return next(/^\.{1,2}\//.tes
 const { arrangeGroups, areNeighbors, createPuzzle, isGroupPlaced, isPuzzleComplete, placedPieces, pieceBounds, pieceCenter, groupCenter, puzzleBounds, rotateGroup, snapGroup, rotate } = await import('../jigsaw-puzzle/rules/model.ts');
 import { pieceOutline } from '../jigsaw-puzzle/rules/outline.ts';
 import { isJigsawPreferences } from '../jigsaw-puzzle/save/preferences.ts';
+import { LANGUAGES, messages, text } from '../jigsaw-puzzle/ui/i18n.ts';
 
 const puzzle = (rotation = true) => createPuzzle(3, 4, 1.5, rotation, 1042);
 const group = (p, id) => p.groups.find(g => g.pieces.includes(id));
@@ -201,6 +202,23 @@ test('supported dimensions include single-piece and 144-piece puzzles and reject
 test('saved preferences validate limits and required fields before restoring controls', () => {
   assert.ok(isJigsawPreferences({ rows: 12, cols: 1, allowRotation: true }));
   for (const value of [null, {}, { rows: 0, cols: 2, allowRotation: true }, { rows: 2, cols: 13, allowRotation: false }, { rows: 2, cols: 2, allowRotation: 'yes' }]) assert.equal(isJigsawPreferences(value), false);
+});
+
+test('UI preferences accept old saves and validate all supported languages and skins', () => {
+  const base = { rows: 4, cols: 5, allowRotation: false };
+  assert.ok(isJigsawPreferences(base));
+  for (const language of LANGUAGES) for (const skin of ['wood', 'crystal']) assert.ok(isJigsawPreferences({ ...base, language, skin }));
+  for (const language of [null, 1, 'fr', {}, []]) assert.equal(isJigsawPreferences({ ...base, language }), false);
+  for (const skin of [null, 1, 'missing', {}, []]) assert.equal(isJigsawPreferences({ ...base, skin }), false);
+});
+
+test('every language covers the complete menu and settings vocabulary', () => {
+  const keys = Object.keys(messages['zh-CN']).sort();
+  for (const language of LANGUAGES) {
+    assert.deepEqual(Object.keys(messages[language]).sort(), keys);
+    for (const key of keys) assert.ok(text(language, key).trim().length > 0, `${language}: ${key}`);
+  }
+  assert.equal(text('zh-CN', 'title'), '星拼图');
 });
 
 test('arranging recovers faraway pieces and repeated clicks keep exactly the same bounded layout', () => {

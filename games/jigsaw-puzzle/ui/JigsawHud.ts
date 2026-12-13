@@ -2,134 +2,253 @@ import type { HaiyueEngine, World } from '@haiyue/engine';
 import { GuiButton, GuiCheckbox, GuiElement, GuiImage, GuiLabel, GuiSelect, type GuiRect } from '@haiyue/engine/gui';
 import { GameHud } from '../../shared/ui/GameHud';
 import type { AutoSaveStatus } from '../../save/SingleSlotGameSave';
-import { woodControl, woodPanel } from './woodSkin';
-import { type CutStyle } from '../rules/model';
+import { controlSkin, iconArt, palette, panelSkin, titleArt, type JigsawArt } from './appearance';
+import { JIGSAW_CHARS, messages, text, type JigsawLanguage, type JigsawSkin, type MessageKey } from './i18n';
+import type { CutStyle } from '../rules/model';
 import { defaultWallpaper, type Effect, type WallpaperSettings } from '../media/settings';
 export type Action = 'upload' | 'restart' | 'preview' | 'left' | 'right' | 'scatter' | 'minus' | 'fit' | 'plus' | 'export' | 'motion' | 'effects';
-const CHARS = '°·−。「」上不中于传住体作候允光入关再准击分切列加动原取可右合同后向吸回固图在块处备失始完定小左已平并应度开式张戏成手才拖择拼拾按接操放效整新方旋无有松柄查模正法消游滚点片理白的相看秒移稍空组继续缩置能行要许设请读败转轮载返连适选邻闭附需页首！，：';
+type Panel = 'menu' | 'settings' | 'media' | null;
+interface HudOptions {
+  art: JigsawArt; language: JigsawLanguage; skin: JigsawSkin;
+  action: (action: Action) => void; uiClick: () => void; panelOpened: () => void;
+  preferencesChanged: (language: JigsawLanguage, skin: JigsawSkin) => void;
+}
 
 export class JigsawHud extends GameHud {
   readonly rows: GuiSelect<number>;
   readonly cols: GuiSelect<number>;
-  readonly rotation: GuiCheckbox;
+  readonly mode: GuiSelect<'fixed' | 'rotate'>;
   readonly cut: GuiSelect<CutStyle>;
   readonly effect: GuiSelect<Effect>;
-  readonly parallax: GuiCheckbox;
-  readonly particles: GuiCheckbox;
   readonly speed: GuiSelect<number>;
   readonly intensity: GuiSelect<number>;
-  readonly status: GuiLabel;
+  readonly parallax: GuiCheckbox;
+  readonly particles: GuiCheckbox;
+  readonly languageSelect: GuiSelect<JigsawLanguage>;
+  readonly skinSelect: GuiSelect<JigsawSkin>;
   readonly stats: GuiLabel;
-  readonly preview = new GuiImage({ visible: false, disabled: true });
-  readonly buttons = new Map<Action, GuiButton>();
-  readonly desk: GuiRect = { x: 12, y: 120, width: 1000, height: 600 };
+  readonly preview = new GuiImage({ id: 'reference-image', visible: false, disabled: true });
+  readonly buttons = new Map<string, GuiButton>();
+  readonly desk: GuiRect = { x: 12, y: 84, width: 1000, height: 600 };
+  panel: Panel = null;
+  private language: JigsawLanguage;
+  private skin: JigsawSkin;
   private readonly slots = new Map<GuiElement, GuiRect>();
-  private readonly controls: Array<{ node: GuiElement; width: number }> = [];
+  private readonly labels = new Map<GuiLabel, MessageKey>();
+  private readonly buttonLabels = new Map<GuiButton, string>();
+  private readonly menuNodes: GuiElement[] = [];
+  private readonly settingsNodes: GuiElement[] = [];
+  private readonly mediaNodes: GuiElement[] = [];
   private readonly top: GuiElement;
   private readonly bottom: GuiElement;
-  private readonly title: GuiLabel;
-  private readonly help: GuiLabel;
+  private readonly title: GuiImage;
+  private readonly track: GuiElement;
+  private readonly fill: GuiElement;
+  private readonly backdrop: GuiElement;
+  private readonly card: GuiElement;
+  private readonly panelTitle: GuiLabel;
+  private readonly notice: GuiLabel;
   private imageAspect = 1.5;
   private busy = false;
-  constructor(engine: HaiyueEngine, world: World, wood: HTMLImageElement, action: (action: Action) => void, uiClick: () => void) {
-    super(engine, world, CHARS + '自动保存正在失败下次操作将重试…素材视频玻璃碎片经典极流棱镜差粒子跟随暂停播放导出文件超过设备限制编码格式无效内容读取超时透明倍强弱标准慢快归位框内显影复观察折射撞击放射目标融合裂缝正在消失为', 1280, 800);
-    this.root.theme.fontSize = 14;
-    Object.assign(this.root.theme.colors, { text: '#fff0d2', textMuted: '#d4bc94', primary: '#d8ac60', background: '#382015', surface: '#54301c', border: '#a37a49', hover: '#8a582e', active: '#b7833e', disabled: '#6f5136' });
-    const regular = woodControl(wood), primary = woodControl(wood, true);
-    this.top = this.add(new GuiElement({ disabled: true, style: { backgroundColor: '#392115', nineSlice: woodPanel(wood, 0, 4) } }));
-    this.bottom = this.add(new GuiElement({ disabled: true, style: { backgroundColor: '#392115', nineSlice: woodPanel(wood, 0, 4) } }));
-    this.title = this.text('拾光拼图 / JIGSAW', 26, '#ffe6ae');
-    this.stats = this.text('', 14, '#e5c797');
-    this.status = this.text('拖动拼块，松开吸附', 13, '#ffe5b1');
-    this.help = this.text('拖动拼块 / 空白处平移 / 滚轮缩放', 11, '#d6bd96');
-    const button = (key: Action, text: string, width: number, top = false) => {
-      const node = this.add(new GuiButton({ id: key, text, onClick: () => action(key), themeResource: key === 'restart' ? primary : regular,
-        style: { padding: 4, radius: 7 } }));
-      this.buttons.set(key, node); if (top) this.controls.push({ node, width }); return node;
-    };
-    button('upload', '导入素材', 100, true);
-    const select = (suffix: string, value: number) => {
-      const node = this.add(new GuiSelect({ value, options: Array.from({ length: 12 }, (_, i) => ({ value: i + 1, label: `${i + 1} ${suffix}` })), optionHeight: 30, maxVisibleOptions: 4,
-        themeResource: regular, onClick: uiClick, onAction: e => { if (['confirm', 'up', 'down'].includes(e.action)) uiClick(); }, onChange: () => this.settingsChanged() }));
-      this.controls.push({ node, width: 88 }); return node;
-    };
-    this.rows = select('行', 4); this.cols = select('列', 5);
-    this.rotation = this.add(new GuiCheckbox({ label: '允许旋转', checked: false,
-      style: { borderColor: '#d6ac6b', backgroundColor: '#4a2c1a' }, onClick: uiClick, onChange: () => this.settingsChanged() }));
-    this.controls.push({ node: this.rotation, width: 120 });
-    this.cut = this.add(new GuiSelect<CutStyle>({ value: 'classic', options: [{ value: 'classic', label: '经典切割' }, { value: 'glass', label: '玻璃碎片' }], themeResource: regular, onChange: () => this.settingsChanged() }));
-    this.controls.push({ node: this.cut, width: 114 });
-    button('restart', '开始新拼图', 128, true); button('preview', '原图', 68, true);
-    button('export', '导出 HYA', 102, true); button('motion', '暂停特效', 90, true);
-    const effectControl = <T>(value: T, options: { value: T; label: string }[], width: number) => {
-      const node = this.add(new GuiSelect<T>({ value, options, themeResource: regular, maxVisibleOptions: 4, optionHeight: 30, onChange: () => action('effects') }));
-      this.controls.push({ node, width }); return node;
-    };
-    this.effect = effectControl<Effect>('none', [{ value: 'none', label: '原始画面' }, { value: 'aurora', label: '极光' }, { value: 'liquid', label: '流光' }, { value: 'prism', label: '棱镜' }], 110);
-    this.parallax = this.add(new GuiCheckbox({ label: '鼠标视差', onChange: () => action('effects') }));
-    this.particles = this.add(new GuiCheckbox({ label: '粒子跟随', onChange: () => action('effects') }));
-    this.controls.push({ node: this.parallax, width: 112 }, { node: this.particles, width: 112 });
-    this.speed = effectControl(1, [{ value: .4, label: '慢速' }, { value: 1, label: '标准速度' }, { value: 2, label: '快速' }], 100);
-    this.intensity = effectControl(.65, [{ value: .3, label: '柔和特效' }, { value: .65, label: '标准特效' }, { value: 1, label: '强烈特效' }], 100);
-    button('left', '左转90°', 90); button('right', '右转90°', 90); button('scatter', '整理', 96);
-    button('minus', '−', 40); button('fit', '适应', 56); button('plus', '+', 40);
+  private rotationEnabled = false;
+  private noticeTime = 0;
+  private count = 0;
+  private fraction = 0;
+  private motion = true;
+  private viewport = { width: 1280, height: 800 };
+  constructor(engine: HaiyueEngine, world: World, private readonly options: HudOptions) {
+    super(engine, world, JIGSAW_CHARS, 1280, 800);
+    this.language = options.language; this.skin = options.skin; this.root.theme.fontSize = 14;
+    this.top = this.add(new GuiElement({ id: 'header', disabled: true }));
+    this.bottom = this.add(new GuiElement({ id: 'toolbar', disabled: true }));
+    this.title = this.add(new GuiImage({ id: 'game-title', disabled: true }));
+    this.stats = this.makeLabel('progress', '', 15);
+    this.track = this.add(new GuiElement({ id: 'progress-track', disabled: true }));
+    this.fill = this.add(new GuiElement({ id: 'progress-fill', disabled: true }));
+    this.makeButton('menu', '', () => this.openPanel('menu')).iconOnly = true;
+    this.makeButton('settings', '', () => this.openPanel('settings')).iconOnly = true;
+    for (const [id, key] of [['left', '↶'], ['right', '↷'], ['scatter', 'scatter'], ['preview', 'preview'], ['minus', '−'], ['fit', 'fit'], ['plus', '+']] as const) this.makeButton(id, key, () => options.action(id));
     this.add(this.preview);
+    this.backdrop = this.add(new GuiElement({ id: 'modal-backdrop', visible: false, onClick: () => this.closePanel() }));
+    this.card = this.add(new GuiElement({ id: 'modal-card', visible: false }));
+    this.panelTitle = this.makeLabel('panel-title', '', 21);
+    this.makeButton('close-panel', '×', () => this.closePanel());
+    this.menuNodes.push(this.makeButton('continue', 'continue', () => this.closePanel(), true), this.makeButton('restart', 'restart', () => options.action('restart'), true));
+    const field = (id: string, key: MessageKey, nodes: GuiElement[]) => { const label = this.makeLabel(id, key, 13); nodes.push(label); };
+    field('dimensions-label', 'dimensions', this.menuNodes); field('rows-label', 'rows', this.menuNodes); field('cols-label', 'cols', this.menuNodes);
+    const select = (id: string, initial: number) => this.add(new GuiSelect({ id, value: initial,
+      options: Array.from({ length: 12 }, (_, i) => ({ value: i + 1, label: String(i + 1) })), optionHeight: 26, maxVisibleOptions: 4, onClick: options.uiClick }));
+    this.rows = select('rows', 4); this.cols = select('cols', 5); this.menuNodes.push(this.rows, this.cols);
+    field('mode-label', 'mode', this.menuNodes);
+    this.mode = this.add(new GuiSelect<'fixed' | 'rotate'>({ id: 'mode', value: 'fixed', optionHeight: 28, maxVisibleOptions: 2, onClick: options.uiClick }));
+    this.menuNodes.push(this.mode, this.makeButton('upload', 'upload', () => options.action('upload')), this.makeButton('media', 'media', () => this.openPanel('media')), this.makeLabel('new-hint', 'newHint', 11));
+    field('language-label', 'language', this.settingsNodes);
+    this.languageSelect = this.add(new GuiSelect<JigsawLanguage>({ id: 'language', value: this.language, optionHeight: 28, maxVisibleOptions: 3,
+      options: [{ value: 'zh-CN', label: '简体中文' }, { value: 'en-US', label: 'English' }, { value: 'ja-JP', label: '日本語' }],
+      onClick: options.uiClick, onChange: value => options.preferencesChanged(value, this.skin) }));
+    field('skin-label', 'skin', this.settingsNodes);
+    this.skinSelect = this.add(new GuiSelect<JigsawSkin>({ id: 'skin', value: this.skin, optionHeight: 28, maxVisibleOptions: 2,
+      onClick: options.uiClick, onChange: value => options.preferencesChanged(this.language, value) }));
+    this.settingsNodes.push(this.languageSelect, this.skinSelect);
+    const mediaSelect = <T>(id: string, value: T, changed?: () => void) => this.add(new GuiSelect<T>({ id, value, optionHeight: 28, maxVisibleOptions: 4, onClick: options.uiClick, ...(changed ? { onChange: changed } : {}) }));
+    field('cut-label', 'cutting', this.mediaNodes); field('effect-label', 'effectLabel', this.mediaNodes);
+    field('speed-label', 'speedLabel', this.mediaNodes); field('intensity-label', 'intensityLabel', this.mediaNodes);
+    this.cut = mediaSelect<CutStyle>('cut', 'classic');
+    this.effect = mediaSelect<Effect>('effect', 'none', () => options.action('effects'));
+    this.speed = mediaSelect('speed', 1, () => options.action('effects'));
+    this.intensity = mediaSelect('intensity', .65, () => options.action('effects'));
+    this.parallax = this.add(new GuiCheckbox({ id: 'parallax', onClick: options.uiClick, onChange: () => options.action('effects') }));
+    this.particles = this.add(new GuiCheckbox({ id: 'particles', onClick: options.uiClick, onChange: () => options.action('effects') }));
+    this.mediaNodes.push(this.cut, this.effect, this.speed, this.intensity, this.parallax, this.particles,
+      this.makeButton('motion', 'motionPause', () => options.action('motion')), this.makeButton('export', 'export', () => options.action('export')));
+    this.notice = this.makeLabel('notice', '', 13); this.notice.setVisible(false);
+    this.applyLanguage(); this.applySkin(); this.updatePanelVisibility();
   }
   private add<T extends GuiElement>(node: T): T {
     const rect = { x: 0, y: 0, width: 0, height: 0 }; this.slots.set(node, rect);
     node.layout = () => Object.assign(node.rect, rect); this.root.add(node); return node;
   }
-  private text(text: string, fontSize: number, color: string): GuiLabel {
-    return this.add(new GuiLabel({ text, fontSize, disabled: true, textAlign: 'center', style: { color, padding: 0 } }));
+  private makeLabel(id: string, key: MessageKey | '', fontSize: number): GuiLabel {
+    const label = this.add(new GuiLabel({ id, text: key ? text(this.language, key) : '', fontSize, disabled: true, textAlign: 'center', style: { padding: 0 } }));
+    if (key) this.labels.set(label, key); return label;
   }
+  private makeButton(id: string, key: string, onClick: () => void, primary = false): GuiButton {
+    const button = this.add(new GuiButton({ id, text: '', onClick: () => {
+      if (['menu', 'settings', 'media', 'close-panel', 'continue'].includes(id)) this.options.uiClick();
+      onClick();
+    }, style: { padding: 2 }, themeControlType: primary ? 'JigsawPrimary' : 'GuiButton' }));
+    this.buttonLabels.set(button, key); this.buttons.set(id, button); return button;
+  }
+  private node(id: string): GuiElement { return [...this.slots.keys()].find(node => node.id === id)!; }
   private rect(node: GuiElement, x: number, y: number, width: number, height: number): void { Object.assign(this.slots.get(node)!, { x, y, width, height }); }
-  private settingsChanged(): void { this.status.setText('设置后点「开始新拼图」'); }
+  private applyLanguage(): void {
+    for (const [label, key] of this.labels) label.setText(text(this.language, key));
+    for (const [button, key] of this.buttonLabels) button.setText(key in messages[this.language] ? text(this.language, key as MessageKey) : key);
+    this.mode.options = [{ value: 'fixed', label: text(this.language, 'fixed') }, { value: 'rotate', label: text(this.language, 'rotate') }];
+    this.skinSelect.options = [{ value: 'wood', label: text(this.language, 'wood') }, { value: 'crystal', label: text(this.language, 'crystal') }];
+    this.cut.options = [{ value: 'classic', label: text(this.language, 'classic') }, { value: 'glass', label: text(this.language, 'glass') }];
+    this.effect.options = (['none', 'aurora', 'liquid', 'prism'] as const).map(value => ({ value, label: text(this.language, value) }));
+    this.speed.options = [.4, 1, 2].map((value, index) => ({ value, label: text(this.language, (['slow', 'normalSpeed', 'fast'] as const)[index]!) }));
+    this.intensity.options = [.3, .65, 1].map((value, index) => ({ value, label: text(this.language, (['soft', 'normalEffect', 'strong'] as const)[index]!) }));
+    this.ensureWallpaperOptions(this.speed.value ?? 1, this.intensity.value ?? .65);
+    this.parallax.label = text(this.language, 'parallax'); this.particles.label = text(this.language, 'particles'); this.setMotion(this.motion);
+    this.languageSelect.setValue(this.language); this.skinSelect.setValue(this.skin);
+    this.panelTitle.setText(text(this.language, this.panel ?? 'menu'));
+    this.title.setSource(titleArt(this.language, this.skin)); this.setProgress(this.count, this.fraction);
+    document.title = text(this.language, 'title'); document.documentElement.lang = this.language;
+    this.root.root.markDirty();
+  }
+  private applySkin(): void {
+    const colors = palette(this.skin), regular = controlSkin(this.options.art, this.skin), primary = controlSkin(this.options.art, this.skin, true);
+    Object.assign(this.root.theme.colors, { text: colors.text, textMuted: colors.muted, primary: colors.accent,
+      background: colors.background, surface: colors.surface, border: colors.border, hover: colors.hover, active: colors.active, disabled: colors.disabled });
+    for (const panel of [this.top, this.bottom, this.card]) panel.setStyle({ nineSlice: panelSkin(this.options.art, this.skin), backgroundColor: colors.surface });
+    for (const button of this.buttons.values()) button.setThemeResource(button.themeControlType === 'JigsawPrimary' ? primary : regular);
+    for (const select of this.selects) select.setThemeResource(regular);
+    for (const checkbox of [this.parallax, this.particles]) checkbox.setStyle({ color: colors.text, borderColor: colors.border });
+    for (const node of this.slots.keys()) if (node instanceof GuiLabel) node.setStyle({ color: colors.text });
+    this.backdrop.setStyle({ backgroundColor: this.skin === 'wood' ? '#140d09a8' : '#192d5b70' });
+    this.track.setStyle({ backgroundColor: this.skin === 'wood' ? '#25140dab' : '#9caed363', radius: 3 });
+    this.fill.setStyle({ backgroundColor: colors.accent, radius: 3 });
+    this.notice.setStyle({ backgroundColor: colors.background, color: colors.text, padding: 8, radius: 8 });
+    for (const kind of ['menu', 'settings'] as const) this.buttons.get(kind)!.setStyle({ icon: iconArt(kind, this.skin), iconSize: 22 });
+    this.title.setSource(titleArt(this.language, this.skin)); this.root.root.markDirty();
+  }
+  setAppearance(language: JigsawLanguage, skin: JigsawSkin): void { this.language = language; this.skin = skin; this.applyLanguage(); this.applySkin(); this.resize(this.viewport.width, this.viewport.height); }
+  setPuzzleOptions(rows: number, cols: number, allowRotation: boolean): void { this.rows.setValue(rows); this.cols.setValue(cols); this.mode.setValue(allowRotation ? 'rotate' : 'fixed'); }
+  get allowRotation(): boolean { return this.mode.value === 'rotate'; }
+  get selects() { return [this.rows, this.cols, this.mode, this.languageSelect, this.skinSelect, this.cut, this.effect, this.speed, this.intensity]; }
+  setMotion(playing: boolean): void { this.motion = playing; this.buttons.get('motion')!.setText(text(this.language, playing ? 'motionPause' : 'motionPlay')); }
+  wallpaper(): WallpaperSettings { return { effect: this.effect.value ?? 'none', parallax: this.parallax.checked, particles: this.particles.checked, speed: this.speed.value ?? 1, intensity: this.intensity.value ?? .65 }; }
+  private ensureWallpaperOptions(speed: number, intensity: number): void {
+    if (!this.speed.options.some(option => option.value === speed)) this.speed.options.push({ value: speed, label: `${speed}×` });
+    if (!this.intensity.options.some(option => option.value === intensity)) this.intensity.options.push({ value: intensity, label: `${Math.round(intensity * 100)}%` });
+  }
+  setWallpaper(settings = defaultWallpaper()): void {
+    this.ensureWallpaperOptions(settings.speed, settings.intensity);
+    this.effect.setValue(settings.effect); this.parallax.setChecked(settings.parallax); this.particles.setChecked(settings.particles); this.speed.setValue(settings.speed); this.intensity.setValue(settings.intensity);
+  }
+  setProgress(count: number, fraction: number): void {
+    this.count = count; this.fraction = Math.max(0, Math.min(1, fraction));
+    this.stats.setText(`${count} ${text(this.language, 'pieces')} · ${Math.round(this.fraction * 100)}%`);
+    const track = this.slots.get(this.track)!, fill = this.slots.get(this.fill)!; Object.assign(fill, track, { width: track.width * this.fraction });
+    this.fill.setVisible(this.fraction > 0); this.root.root.markDirty();
+  }
+  openPanel(panel: Exclude<Panel, null>): void {
+    if (this.busy) return; this.options.panelOpened(); this.preview.setVisible(false);
+    this.panel = this.panel === panel ? null : panel; this.updatePanelVisibility(); this.resize(this.viewport.width, this.viewport.height);
+  }
+  closePanel(): void { this.panel = null; this.updatePanelVisibility(); }
+  private updatePanelVisibility(): void {
+    for (const select of this.selects) select.setOpen(false);
+    for (const node of this.menuNodes) node.setVisible(this.panel === 'menu');
+    for (const node of this.settingsNodes) node.setVisible(this.panel === 'settings');
+    for (const node of this.mediaNodes) node.setVisible(this.panel === 'media');
+    for (const node of [this.backdrop, this.card, this.panelTitle, this.buttons.get('close-panel')!]) node.setVisible(!!this.panel);
+    this.panelTitle.setText(text(this.language, this.panel ?? 'menu'));
+  }
   resize(width: number, height: number): void {
-    const narrow = width < 600, short = height < 500, margin = 12, footer = short ? 78 : 94;
-    this.title.setFontSize(width < 380 ? 16 : narrow ? 19 : short ? 21 : 26);
-    this.rect(this.title, margin, short ? 2 : 10, narrow ? Math.min(190, width * .52 - margin) : 280, 38);
-    this.rect(this.stats, width - (narrow ? 145 : 240) - margin, short ? 4 : 12, narrow ? 145 : 240, 34);
-    let x = margin, y = short ? 42 : 60;
-    for (const { node, width: w } of this.controls) {
-      if (x + w > width - margin) { x = margin; y += short ? 38 : 42; }
-      this.rect(node, x, y, w, short ? 30 : 34); x += w + 6;
-    }
-    const header = y + (short ? 40 : 48);
-    this.rect(this.top, 0, 0, width, header);
-    this.rect(this.bottom, 0, height - footer, width, footer);
-    const keys: Action[] = ['left', 'right', 'scatter', 'minus', 'fit', 'plus'];
-    const widths = narrow ? [68, 68, 60, 28, 44, 28] : [90, 90, 96, 40, 56, 40];
-    if (width < 350) for (let i = 0; i < widths.length; i++) widths[i]! *= (width - 54) / 296;
-    x = (width - widths.reduce((a, b) => a + b, 0) - 30) / 2;
-    keys.forEach((key, index) => { this.rect(this.buttons.get(key)!, x, height - footer + (short ? 4 : 10), widths[index]!, short ? 28 : 32); x += widths[index]! + 6; });
-    this.rect(this.status, margin, height - (short ? 42 : 47), width - margin * 2, 23);
-    this.rect(this.help, margin, height - (short ? 20 : 24), width - margin * 2, short ? 16 : 20);
-    Object.assign(this.desk, { x: margin, y: header + 8, width: width - 2 * margin, height: Math.max(24, height - header - footer - 16) });
-    const previewWidth = Math.min(580, this.desk.width * .9, this.desk.height * .9 * this.imageAspect), previewHeight = previewWidth / this.imageAspect;
-    this.rect(this.preview, width / 2 - previewWidth / 2, this.desk.y + (this.desk.height - previewHeight) / 2, previewWidth, previewHeight);
+    this.viewport = { width, height }; const narrow = width < 600, short = height < 500, margin = narrow ? 8 : 16;
+    const header = short ? 58 : narrow ? 68 : 78, footer = short ? 50 : 58;
+    this.rect(this.top, 0, 0, width, header); this.rect(this.bottom, 0, height - footer, width, footer);
+    this.rect(this.title, margin, 7, narrow ? (width < 350 ? 88 : 112) : 198, header - 14);
+    const iconSize = narrow ? 34 : 42;
+    this.rect(this.buttons.get('menu')!, width - margin - iconSize * 2 - 8, (header - iconSize) / 2, iconSize, iconSize);
+    this.rect(this.buttons.get('settings')!, width - margin - iconSize, (header - iconSize) / 2, iconSize, iconSize);
+    const progressWidth = narrow ? (width < 350 ? 106 : 124) : 220;
+    this.stats.setFontSize(narrow ? 12 : 15);
+    this.rect(this.stats, (width - progressWidth) / 2, header / 2 - 18, progressWidth, 26);
+    this.rect(this.track, (width - progressWidth) / 2, header / 2 + 11, progressWidth, 4); this.setProgress(this.count, this.fraction);
+    const keys = ['left', 'right', 'scatter', 'preview', 'minus', 'fit', 'plus'];
+    const widths = narrow ? [34, 34, 52, 52, 28, 44, 28] : [44, 44, 86, 78, 40, 62, 40];
+    const gap = narrow ? 4 : 8; let x = (width - widths.reduce((a, b) => a + b, 0) - gap * 6) / 2;
+    keys.forEach((key, index) => { this.rect(this.buttons.get(key)!, x, height - footer + 10, widths[index]!, footer - 20); x += widths[index]! + gap; });
+    Object.assign(this.desk, { x: margin, y: header + 8, width: width - margin * 2, height: Math.max(24, height - header - footer - 16) });
+    const pw = Math.min(580, this.desk.width * .9, this.desk.height * .9 * this.imageAspect), ph = pw / this.imageAspect;
+    this.rect(this.preview, (width - pw) / 2, this.desk.y + (this.desk.height - ph) / 2, pw, ph);
+    const cw = Math.min(420, width - 24), ch = this.panel === 'settings' ? Math.min(270, height - 20) : Math.min(330, height - 20), left = (width - cw) / 2, top = (height - ch) / 2;
+    this.rect(this.backdrop, 0, 0, width, height); this.rect(this.card, left, top, cw, ch);
+    this.rect(this.panelTitle, left + 34, top + 12, cw - 68, 30); this.rect(this.buttons.get('close-panel')!, left + cw - 42, top + 12, 28, 28);
+    const fw = cw - 40, half = (fw - 12) / 2;
+    this.rect(this.buttons.get('continue')!, left + 20, top + 54, half, 36); this.rect(this.buttons.get('restart')!, left + 32 + half, top + 54, half, 36);
+    this.rect(this.node('dimensions-label'), left + 20, top + 99, fw, 20);
+    this.rect(this.node('rows-label'), left + 20, top + 126, 34, 32); this.rect(this.rows, left + 59, top + 126, half - 39, 32);
+    this.rect(this.node('cols-label'), left + 32 + half, top + 126, 48, 32); this.rect(this.cols, left + 84 + half, top + 126, half - 52, 32);
+    this.rect(this.node('mode-label'), left + 20, top + 169, fw, 20); this.rect(this.mode, left + 20, top + 195, fw, 32);
+    this.rect(this.node('new-hint'), left + 16, top + 232, cw - 32, 22); this.node('new-hint').setVisible(this.panel === 'menu' && height >= 350);
+    this.rect(this.buttons.get('upload')!, left + 20, top + ch - 56, half, 36);
+    this.rect(this.buttons.get('media')!, left + 32 + half, top + ch - 56, half, 36);
+    this.rect(this.node('language-label'), left + 20, top + 56, fw, 22); this.rect(this.languageSelect, left + 20, top + 85, fw, 36);
+    this.rect(this.node('skin-label'), left + 20, top + 142, fw, 22); this.rect(this.skinSelect, left + 20, top + 171, fw, 36);
+    this.rect(this.node('cut-label'), left + 20, top + 54, 84, 30); this.rect(this.cut, left + 112, top + 54, fw - 92, 30);
+    this.rect(this.node('effect-label'), left + 20, top + 94, 84, 30); this.rect(this.effect, left + 112, top + 94, fw - 92, 30);
+    this.rect(this.node('speed-label'), left + 20, top + 134, half, 20); this.rect(this.speed, left + 20, top + 158, half, 30);
+    this.rect(this.node('intensity-label'), left + 32 + half, top + 134, half, 20); this.rect(this.intensity, left + 32 + half, top + 158, half, 30);
+    this.rect(this.parallax, left + 20, top + 200, half, 28); this.rect(this.particles, left + 32 + half, top + 200, half, 28);
+    this.rect(this.buttons.get('motion')!, left + 20, top + 242, half, 34); this.rect(this.buttons.get('export')!, left + 32 + half, top + 242, half, 34);
+    this.rect(this.notice, Math.max(12, (width - 450) / 2), header + 14, Math.min(450, width - 24), 44);
+    this.notice.setFontSize(width < 380 ? 11 : 13);
     this.root.root.markDirty();
   }
   setImage(image: HTMLCanvasElement): void { this.preview.setSource(image); this.imageAspect = image.width / image.height; }
-  get selects() { return [this.rows, this.cols, this.cut, this.effect, this.speed, this.intensity]; }
-  wallpaper(): WallpaperSettings { return { effect: this.effect.value ?? 'none', parallax: this.parallax.checked, particles: this.particles.checked, speed: this.speed.value ?? 1, intensity: this.intensity.value ?? .65 }; }
-  setWallpaper(settings = defaultWallpaper()): void {
-    if (!this.speed.options.some(option => option.value === settings.speed)) this.speed.options.push({ value: settings.speed, label: `${settings.speed} 倍` });
-    if (!this.intensity.options.some(option => option.value === settings.intensity)) this.intensity.options.push({ value: settings.intensity, label: `${Math.round(settings.intensity * 100)}% 特效` });
-    this.effect.setValue(settings.effect); this.parallax.setChecked(settings.parallax); this.particles.setChecked(settings.particles); this.speed.setValue(settings.speed); this.intensity.setValue(settings.intensity);
-  }
-  setSaveStatus(status: AutoSaveStatus): void {
-    this.help.setText(status === 'saving' ? '正在自动保存…' : status === 'saved' ? '已自动保存 · 拖动拼块 / 滚轮缩放'
-      : status === 'error' ? '自动保存失败 · 下次操作将重试' : '拖动拼块 / 空白处平移 / 滚轮缩放');
-  }
+  showNotice(message: string): void { this.notice.setText(message); this.notice.setVisible(true); this.noticeTime = 4; }
+  update(delta: number): void { if (this.noticeTime > 0) { this.noticeTime -= Math.max(0, delta); if (this.noticeTime <= 0) this.notice.setVisible(false); } }
+  setSaveStatus(status: AutoSaveStatus): void { if (status === 'error') this.showNotice(text(this.language, 'saveFailed')); }
   setBusy(busy: boolean): void {
-    this.busy = busy; for (const select of this.selects) select.setDisabled(busy); this.rotation.setDisabled(busy); this.parallax.setDisabled(busy); this.particles.setDisabled(busy);
-    for (const button of this.buttons.values()) button.setDisabled(busy);
+    this.busy = busy; for (const node of [...this.selects, this.parallax, this.particles, ...this.buttons.values()]) node.setDisabled(busy);
+    this.setRotationEnabled(this.rotationEnabled);
   }
-  setRotationEnabled(enabled: boolean): void { for (const key of ['left', 'right'] as const) this.buttons.get(key)!.setDisabled(this.busy || !enabled); }
+  setRotationEnabled(enabled: boolean): void { this.rotationEnabled = enabled; for (const key of ['left', 'right']) this.buttons.get(key)!.setDisabled(this.busy || !enabled); }
   togglePreview(): void { this.preview.setVisible(!this.preview.visible); }
-  blocks(x: number, y: number): boolean {
-    if (this.preview.visible) return true;
-    if (this.selects.some(select => select.open && select.containsPointIncludingPopup(x, y))) return true;
-    return y < this.desk.y || y > this.desk.y + this.desk.height;
+  blocks(x: number, y: number): boolean { return !!this.panel || this.preview.visible || y < this.desk.y || y > this.desk.y + this.desk.height; }
+  override snapshot() {
+    const snapshot = super.snapshot(); return { ...snapshot, panel: this.panel, language: this.language, skin: this.skin,
+      nodes: snapshot.nodes.map((node, index) => {
+        const element = this.root.root.children[index]!;
+        return { ...node, id: element.id, ...(element instanceof GuiCheckbox ? { checked: element.checked } : {}), ...(element instanceof GuiSelect ? {
+          options: element.options.map(option => ({ value: option.value, label: option.label })), open: element.open,
+          optionHeight: element.optionHeight, scrollY: element.scrollY, popupRect: { ...element.popupRect }, maxScrollY: element.maxScrollY,
+        } : {}) };
+      }) };
   }
 }

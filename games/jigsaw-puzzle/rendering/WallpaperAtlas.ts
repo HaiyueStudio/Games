@@ -10,8 +10,13 @@ export interface AtlasRegion { x: number; y: number; width: number; height: numb
 export class WallpaperAtlas {
   readonly texture: GPUTexture;
   readonly regions: AtlasRegion[] = [];
+  private readonly colorRegions: AtlasRegion[] = [];
+  private readonly layoutWidth: number;
+  private readonly layoutHeight: number;
   private readonly mask: GPUTexture;
   private readonly media: GPUTexture;
+  private readonly ownsMedia: boolean;
+  private sourceRevision = -1;
   private readonly desk: GPUTexture | undefined;
   private readonly uniform: GPUBuffer;
   private readonly vertices: GPUBuffer;
@@ -24,41 +29,61 @@ export class WallpaperAtlas {
   private frame = 0;
   private destroyed = false;
   private fused = false;
-  constructor(private readonly engine: HaiyueEngine, private readonly puzzle: Puzzle, masks: PieceTexture[], image: HTMLCanvasElement, private readonly deskImage: HTMLCanvasElement) {
+  constructor(private readonly engine: HaiyueEngine, private readonly puzzle: Puzzle, masks: PieceTexture[], image: HTMLCanvasElement, private deskImage: HTMLCanvasElement, animation?: GPUTexture) {
     const preview = document.createElement('canvas'); preview.width = image.width; preview.height = image.height;
     const previewContext = preview.getContext('2d')!; previewContext.fillStyle = '#808080'; previewContext.fillRect(0, 0, preview.width, preview.height);
     const whole = puzzle.cutStyle === 'glass' ? createWholeGlassTexture(puzzle, image) : undefined;
     const sources: Array<PieceTexture | undefined> = [...masks, undefined, ...(whole ? [whole] : [])];
     const canvases = [...masks.map(mask => mask.canvas), preview, ...(whole ? [whole.canvas] : [])];
     const area = canvases.reduce((sum, c) => sum + (c.width + 4) * (c.height + 4), 0);
-    const targetWidth = Math.max(...canvases.map(c => c.width + 4), Math.ceil(Math.sqrt(area)));
-    let x = 2, y = 2, rowHeight = 0;
-    for (const canvas of canvases) {
-      if (x + canvas.width + 2 > targetWidth) { x = 2; y += rowHeight + 4; rowHeight = 0; }
-      this.regions.push({ x, y, width: canvas.width, height: canvas.height }); x += canvas.width + 4; rowHeight = Math.max(rowHeight, canvas.height);
+    const minimumWidth = Math.max(...canvases.map(c => c.width + 4)), maximum = engine.device.limits.maxTextureDimension2D;
+    const density = animation ? Math.max(animation.width / image.width, animation.height / image.height) : 1;
+    const densityFor = (width: number, height: number) => Math.max(1, Math.min(density, maximum / width, maximum / height, Math.sqrt(32 * 1024 * 1024 / (width * height))));
+    const ordered = canvases.map((canvas, index) => ({ canvas, index })).sort((a, b) => b.canvas.height - a.canvas.height || a.index - b.index);
+    let layout: { width: number; height: number; scale: number; regions: AtlasRegion[] } | undefined;
+    // Compact the existing shelves without changing piece/vertex order or adding color storage.
+    for (const factor of [.75, .875, 1, 1.125, 1.25, 1.375, 1.5, 1.75, 2]) {
+      const width = Math.min(maximum, Math.max(minimumWidth, Math.ceil(Math.sqrt(area) * factor))), regions: AtlasRegion[] = [];
+      let x = 2, y = 2, rowHeight = 0;
+      for (const { canvas, index } of ordered) {
+        if (x + canvas.width + 2 > width) { x = 2; y += rowHeight + 4; rowHeight = 0; }
+        regions[index] = { x, y, width: canvas.width, height: canvas.height }; x += canvas.width + 4; rowHeight = Math.max(rowHeight, canvas.height);
+      }
+      const height = y + rowHeight + 2, scale = densityFor(width, height);
+      if (minimumWidth <= maximum && height <= maximum && (!layout || scale > layout.scale || scale === layout.scale && width * height < layout.width * layout.height)) layout = { width, height, scale, regions };
     }
-    const canvas = document.createElement('canvas'); canvas.width = targetWidth; canvas.height = y + rowHeight + 2;
-    if (Math.max(canvas.width, canvas.height) > engine.device.limits.maxTextureDimension2D) throw new Error('动态拼图纹理超过设备限制');
+    if (!layout) throw new Error('动态拼图纹理超过设备限制');
+    this.regions.push(...layout.regions);
+    const canvas = document.createElement('canvas'); canvas.width = layout.width; canvas.height = layout.height;
     const ctx = canvas.getContext('2d')!;
     canvases.forEach((source, i) => { const region = this.regions[i]!; ctx.drawImage(source, region.x, region.y); });
     const device = engine.device;
-    this.texture = device.createTexture({ label: 'Jigsaw wallpaper RTT', size: [canvas.width, canvas.height], format: 'rgba8unorm-srgb', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
+    this.layoutWidth = canvas.width; this.layoutHeight = canvas.height;
+    // Keep the inexpensive contour mask, but render picture pixels at the native HYA density.
+    const scale = layout.scale;
+    this.texture = device.createTexture({ label: 'Jigsaw wallpaper RTT', size: [Math.floor(canvas.width * scale), Math.floor(canvas.height * scale)], format: 'rgba8unorm-srgb', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    for (const region of this.regions) {
+      const x = Math.round(region.x * this.texture.width / canvas.width), y = Math.round(region.y * this.texture.height / canvas.height);
+      this.colorRegions.push({ x, y, width: Math.round((region.x + region.width) * this.texture.width / canvas.width) - x, height: Math.round((region.y + region.height) * this.texture.height / canvas.height) - y });
+    }
     this.mask = device.createTexture({ label: 'Jigsaw cut atlas', size: [canvas.width, canvas.height], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
-    this.media = device.createTexture({ label: 'Jigsaw shared media', size: [image.width, image.height], format: 'rgba8unorm-srgb', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+    this.ownsMedia = !animation;
+    this.media = animation ?? device.createTexture({ label: 'Jigsaw shared media', size: [image.width, image.height], format: 'rgba8unorm-srgb', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+    this.values[91] = animation?.format === 'rgba8unorm' ? 1 : 0;
     if (puzzle.cutStyle === 'glass') {
       this.desk = device.createTexture({ label: 'Jigsaw glass environment', size: [deskImage.width, deskImage.height], format: 'rgba8unorm-srgb', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
       device.queue.copyExternalImageToTexture({ source: deskImage }, { texture: this.desk }, [deskImage.width, deskImage.height]);
     }
     device.queue.copyExternalImageToTexture({ source: canvas }, { texture: this.mask }, [canvas.width, canvas.height]);
-    device.queue.copyExternalImageToTexture({ source: image }, { texture: this.media }, [image.width, image.height]);
+    if (this.ownsMedia) device.queue.copyExternalImageToTexture({ source: image }, { texture: this.media }, [image.width, image.height]);
     const vertices: number[] = [];
     this.regions.forEach((region, i) => {
-      const piece = sources[i];
+      const piece = sources[i], color = this.colorRegions[i]!;
       for (const [u, v] of [[0, 0], [0, 1], [1, 1], [0, 0], [1, 1], [1, 0]]) {
-        const au = (region.x + u! * region.width) / canvas.width, av = (region.y + v! * region.height) / canvas.height;
+        const au = (color.x + u! * color.width) / this.texture.width, av = (color.y + v! * color.height) / this.texture.height;
         vertices.push(au * 2 - 1, 1 - av * 2,
           piece ? (piece.x + u! * piece.width + puzzle.width / 2) / puzzle.width : u!,
-          piece ? (piece.y + v! * piece.height + puzzle.height / 2) / puzzle.height : v!, au, av);
+          piece ? (piece.y + v! * piece.height + puzzle.height / 2) / puzzle.height : v!, (region.x + u! * region.width) / canvas.width, (region.y + v! * region.height) / canvas.height);
       }
     });
     this.vertices = device.createBuffer({ label: 'Jigsaw RTT quads', size: vertices.length * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
@@ -82,9 +107,17 @@ export class WallpaperAtlas {
     ] });
   }
   uv(index: number): readonly [number, number, number, number] {
-    const r = this.regions[index]!; return [r.x / this.texture.width, r.y / this.texture.height, (r.x + r.width) / this.texture.width, (r.y + r.height) / this.texture.height];
+    const r = this.colorRegions[index]!; return [r.x / this.texture.width, r.y / this.texture.height, (r.x + r.width) / this.texture.width, (r.y + r.height) / this.texture.height];
   }
-  update(delta: number, settings: WallpaperSettings, pointer: Point, playing: boolean, video?: HTMLVideoElement, force = false, view?: DeskView, fusion = 0): void {
+  setDesk(image: HTMLCanvasElement): void {
+    this.deskImage = image;
+    if (!this.desk || this.destroyed) return;
+    // Reuse the existing environment allocation when the UI skin changes.
+    const source = document.createElement('canvas'); source.width = this.desk.width; source.height = this.desk.height;
+    source.getContext('2d')!.drawImage(image, 0, 0, source.width, source.height);
+    this.engine.device.queue.copyExternalImageToTexture({ source }, { texture: this.desk }, [source.width, source.height]);
+  }
+  update(delta: number, settings: WallpaperSettings, pointer: Point, playing: boolean, video?: HTMLVideoElement, force = false, view?: DeskView, fusion = 0, animation?: GPUTexture, sourceRevision?: number): void {
     if (this.destroyed) return;
     if (playing) this.time += Math.min(delta / 1000, .05);
     let geometryChanged = false;
@@ -102,9 +135,16 @@ export class WallpaperAtlas {
       [view ? view.x + view.width / 2 : width / 2, view ? view.y + view.height / 2 : height / 2, view?.scale ?? 1, 1,
         view?.center.x ?? 0, view?.center.y ?? 0, width, height, this.deskImage.width * scale, this.deskImage.height * scale, this.puzzle.pieces.length, 0].forEach((value, i) => set(76 + i, value));
     }
-    if (!force && !geometryChanged && (!playing || this.time - this.lastFrame < 1 / 30)) return;
+    const sourceChanged = sourceRevision !== undefined && sourceRevision !== this.sourceRevision;
+    const sourceOnly = !!animation && settings.effect === 'none' && !settings.parallax && !settings.particles;
+    if (!force && !geometryChanged && !sourceChanged && (!playing || this.time - this.lastFrame < 1 / 30 || sourceOnly && sourceRevision !== undefined)) return;
+    this.sourceRevision = sourceRevision ?? -1;
     this.lastFrame = this.time;
     const device = this.engine.device;
+    if (animation && this.ownsMedia) {
+      const copy = device.createCommandEncoder({ label: 'Jigsaw HYA shared frame' });
+      copy.copyTextureToTexture({ texture: animation }, { texture: this.media }, [this.media.width, this.media.height]); device.queue.submit([copy.finish()]);
+    }
     if (video && video.readyState >= 2 && video.currentTime !== this.lastVideoTime) {
       // Video dimensions may exceed the normalized poster: upload a scaled shared frame.
       const canvas = this.videoFrame ??= Object.assign(document.createElement('canvas'), { width: this.media.width, height: this.media.height });
@@ -125,6 +165,6 @@ export class WallpaperAtlas {
     pass.end(); device.queue.submit([encoder.finish()]); this.frame++;
   }
   private videoFrame?: HTMLCanvasElement;
-  snapshot() { return { frames: this.frame, time: this.time, width: this.texture.width, height: this.texture.height, sharedTextures: this.desk ? 4 : 3, refraction: !!this.desk, composite: this.fused ? 'whole' : 'fragments' }; }
-  destroy(): void { if (this.destroyed) return; this.destroyed = true; this.texture.destroy(); this.mask.destroy(); this.media.destroy(); this.desk?.destroy(); this.vertices.destroy(); this.uniform.destroy(); }
+  snapshot() { return { frames: this.frame, time: this.time, width: this.texture.width, height: this.texture.height, layoutWidth: this.layoutWidth, layoutHeight: this.layoutHeight, sharedTextures: this.desk ? 4 : 3, borrowedMedia: !this.ownsMedia, refraction: !!this.desk, composite: this.fused ? 'whole' : 'fragments' }; }
+  destroy(): void { if (this.destroyed) return; this.destroyed = true; this.texture.destroy(); this.mask.destroy(); if (this.ownsMedia) this.media.destroy(); this.desk?.destroy(); this.vertices.destroy(); this.uniform.destroy(); }
 }

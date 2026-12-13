@@ -1350,7 +1350,7 @@
     {
       "id": "jigsaw-puzzle",
       "thumbnail": "screenshots/jigsaw-puzzle.png",
-      "title": "拾光拼图 · Jigsaw Studio",
+      "title": "星拼图 · Star Jigsaw",
       "entry": "jigsaw-puzzle/main.ts",
       "capabilities": [
         "2d",
@@ -1370,6 +1370,8 @@
         "jigsaw-puzzle/assets/alpine-lake.svg",
         "jigsaw-puzzle/assets/wood-ui.png",
         "jigsaw-puzzle/assets/wood-ui.provenance.json",
+        "jigsaw-puzzle/assets/crystal-ui.png",
+        "jigsaw-puzzle/assets/crystal-ui.provenance.json",
         "jigsaw-puzzle/assets/audio/ui-click.wav",
         "jigsaw-puzzle/assets/audio/piece-click.wav",
         "jigsaw-puzzle/assets/audio/snap.wav",

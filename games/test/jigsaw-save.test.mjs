@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { MemorySaveBackend } from '@haiyue/engine/save';
 import { SingleSlotGameSave } from '../save/SingleSlotGameSave.ts';
+import { isJigsawPreferences } from '../jigsaw-puzzle/save/preferences.ts';
 
 registerHooks({ resolve(specifier, context, next) {
   return next(/^\.{1,2}\//.test(specifier) && !/\.[a-z0-9]+$/i.test(specifier) ? `${specifier}.ts` : specifier, context);
@@ -15,6 +16,102 @@ const save = () => captureJigsawSave(fixture(), 1042, image);
 const { encodeJigsawHya, decodeJigsawHya, JIGSAW_HYA_EXTENSION } = await import('../jigsaw-puzzle/save/hya.ts');
 const { defaultWallpaper } = await import('../jigsaw-puzzle/media/settings.ts');
 const { decodeAnimationBinary } = await import('@haiyue/animation-spec');
+const { encodeAnimationBinary } = await import('@haiyue/animation-spec');
+const { parseHyaWallpaper, saveHyaWallpaper, readHyaWallpaper } = await import('../jigsaw-puzzle/media/hyaSource.ts');
+const { decodePuzzleHya } = await import('../jigsaw-puzzle/save/hya.ts');
+const { JigsawSave } = await import('../jigsaw-puzzle/save/JigsawSave.ts');
+const { readFileSync } = await import('node:fs');
+const nativeDocument = () => JSON.parse(readFileSync(new URL('./fixtures/jigsaw/native-hya.json', import.meta.url), 'utf8'));
+
+test('native visual HYA imports separately from puzzle saves and survives autosave/HYA export', () => {
+  const bytes = new Uint8Array(encodeAnimationBinary(nativeDocument())), imported = decodePuzzleHya(bytes);
+  assert.equal(imported.kind, 'animation');
+  assert.equal(readHyaWallpaper(imported.animation).nodes.length, 3);
+  const data = captureJigsawSave(fixture(), 1042, image, defaultWallpaper(), undefined, false, imported.animation);
+  assert.ok(isJigsawSaveData(data));
+  const exported = decodePuzzleHya(encodeJigsawHya(data)); assert.equal(exported.kind, 'puzzle');
+  assert.deepEqual(exported.saved.animation, imported.animation);
+  assert.deepEqual(restoreJigsawPuzzle(exported.saved), fixture());
+});
+
+test('native HYA rejects corrupt binaries, unsupported components, external resources and excessive particle counts', () => {
+  assert.throws(() => parseHyaWallpaper(new Uint8Array([1, 2, 3])));
+  for (const mutate of [
+    d => { d.resources = [{ id: 'remote', type: 'image', uri: 'https://example.com/image.png' }]; },
+    d => { d.nodes[2].components[0].maxParticles = 3000; },
+    d => { d.nodes[1].components = [{ type: 'text2d', text: 'requires fonts', size: [100, 30], color: [1, 1, 1, 1] }]; },
+  ]) { const document = nativeDocument(); mutate(document); assert.throws(() => parseHyaWallpaper(new Uint8Array(encodeAnimationBinary(document)))); }
+  const data = save(); data.animation = { dataUrl: 'https://example.com/file.hya' }; assert.equal(isJigsawSaveData(data), false);
+  data.animation = saveHyaWallpaper(new Uint8Array(encodeAnimationBinary(nativeDocument()))); data.video = { dataUrl: 'data:video/webm;base64,aGVsbG8=' }; assert.equal(isJigsawSaveData(data), false);
+});
+
+test('Wallpaper Engine container and texture codecs reject invalid ranges and decode exact literal/back-reference data', async () => {
+  const { readPkg, readTex, decodeLz4, encodePng } = await import('../../scripts/wallpaper-engine/formats.mjs');
+  assert.deepEqual([...decodeLz4(Buffer.from([0x32, 97, 98, 99, 3, 0]), 9)], [...Buffer.from('abcabcabc')]);
+  for (const [bytes, size] of [[Buffer.from([0x0f]), 4], [Buffer.from([0, 0, 0]), 4], [Buffer.from([0x10, 1]), 2]]) assert.throws(() => decodeLz4(bytes, size));
+  const uint = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+  const str = value => Buffer.concat([uint(Buffer.byteLength(value)), Buffer.from(value)]);
+  const pkg = name => Buffer.concat([str('PKGV0008'), uint(1), str(name), uint(0), uint(2), Buffer.from('ok')]);
+  assert.equal(readPkg(pkg('scene.json')).files.get('scene.json').toString(), 'ok');
+  assert.throws(() => readPkg(pkg('../scene.json'))); assert.throws(() => readPkg(pkg('scene.json').subarray(0, -1)));
+  const tex = Buffer.concat([Buffer.from('TEXV0005\0TEXI0001\0'), ...[9, 0, 2, 1, 2, 1, 0].map(uint), Buffer.from('TEXB0003\0'), uint(1), uint(0xffffffff), uint(1), ...[2, 1, 0, 2, 2].map(uint), Buffer.from([0, 255])]);
+  assert.deepEqual([...readTex(tex).rgba], [255, 255, 255, 0, 255, 255, 255, 255]); assert.throws(() => readTex(tex.subarray(0, -1)));
+  const { inflateSync } = await import('node:zlib');
+  const pixels = Buffer.from([255, 0, 0, 255, 0, 255, 0, 128]), png = encodePng(2, 1, pixels), chunks = [];
+  for (let p = 8; p < png.length;) { const size = png.readUInt32BE(p); if (png.toString('ascii', p + 4, p + 8) === 'IDAT') chunks.push(png.subarray(p + 8, p + 8 + size)); p += size + 12; }
+  assert.deepEqual(inflateSync(Buffer.concat(chunks)), Buffer.concat([Buffer.from([0]), pixels]));
+});
+
+test('Wallpaper conversion preserves source pixels, maps bloom and reports incomplete source effects', async () => {
+  const { convertWallpaper } = await import('../../scripts/wallpaper-engine/convert.mjs');
+  const { encodePng } = await import('../../scripts/wallpaper-engine/formats.mjs');
+  const uint = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+  const str = value => Buffer.concat([uint(Buffer.byteLength(value)), Buffer.from(value)]);
+  const png = encodePng(2, 1, Buffer.from([255, 0, 0, 255, 0, 255, 0, 255]));
+  const tex = Buffer.concat([Buffer.from('TEXV0005\0TEXI0001\0'), ...[0, 0, 2, 1, 2, 1, 0].map(uint), Buffer.from('TEXB0003\0'), uint(1), uint(13), uint(1), ...[2, 1, 0, 0, png.length].map(uint), png]);
+  const files = Object.entries({
+    'scene.json': JSON.stringify({ general: { orthogonalprojection: { width: 2, height: 1 }, bloom: true }, objects: [
+      { id: 1, image: 'models/main.json', origin: '1 0.5 0', size: '2 1', effects: [{ file: 'effects/waterripple/effect.json' }] },
+      { id: 2, sound: ['sounds/music.mp3'] },
+    ] }),
+    'models/main.json': JSON.stringify({ material: 'materials/main.json' }),
+    'materials/main.json': JSON.stringify({ passes: [{ textures: ['main'] }] }),
+    'materials/main.tex': tex,
+  }).map(([name, data]) => [name, Buffer.from(data)]);
+  let offset = 0; const entries = files.map(([name, data]) => { const entry = Buffer.concat([str(name), uint(offset), uint(data.length)]); offset += data.length; return entry; });
+  const pkg = Buffer.concat([str('PKGV0008'), uint(files.length), ...entries, ...files.map(([, data]) => data)]);
+  const result = convertWallpaper(pkg, { title: 'Synthetic scene', file: 'scene.json', type: 'scene' }, () => { throw new Error('No external assets'); });
+  assert.deepEqual(result.document.nodes[0].transform.position, [1, .5]);
+  assert.deepEqual(Buffer.from(result.document.resources[0].uri.split(',')[1], 'base64'), png);
+  assert.ok(result.report.omitted.some(entry => entry.feature.includes('waterripple')));
+  assert.ok(result.report.omitted.some(entry => entry.feature === 'background music'));
+  assert.equal(result.report.omitted.some(entry => entry.feature === 'bloom'), false);
+  assert.equal(result.document.extensions['org.haiyue.image-effects@1'].composition[0].kind, 'bloom');
+  assert.equal(parseHyaWallpaper(result.bytes).nodes.length, 1);
+});
+
+test('MPEG music duration follows actual frames so long tracks are not restarted every minute', async () => {
+  const { readMp3Duration } = await import('../../scripts/wallpaper-engine/formats.mjs');
+  const frame = Buffer.alloc(417); frame.writeUInt32BE(0xfffb9000);
+  const bytes = Buffer.concat([Buffer.from('ID3\x04\0\0\0\0\0\0'), ...Array.from({ length: 3000 }, () => frame)]);
+  assert.ok(Math.abs(readMp3Duration(bytes) - 3000 * 1152 / 44100) < .000001);
+  assert.throws(() => readMp3Duration(Buffer.from('invalid')));
+});
+
+test('native HYA accepts explicitly supported image effects, particle dynamics and embedded stream audio', () => {
+  const source = nativeDocument(), image = 'org.haiyue.image-effects@1', particles = 'org.haiyue.particle-dynamics@1';
+  source.extensionsUsed = [image, particles]; source.extensionsRequired = [image, particles];
+  source.extensions = { [image]: { version: 1, content: [{ kind: 'local-contrast', strength: .38, radius: 6 }], composition: [{ kind: 'bloom', strength: 1.23, threshold: .51, radius: 6 }] } };
+  source.nodes[2].components[0].dynamics = { version: 1, flipbook: { columns: 2, rows: 2, frames: 4, fps: 4, mode: 'loop' } };
+  source.resources ??= []; source.resources.push({ id: 'music', type: 'audio', uri: 'data:audio/mpeg;base64,AA==', mimeType: 'audio/mpeg' });
+  source.nodes.push({ id: 'music', components: [{ type: 'audio', resource: 'music', loop: true, playbackProfile: 'stream' }] });
+  const bytes = new Uint8Array(encodeAnimationBinary(source)), imported = saveHyaWallpaper(bytes);
+  assert.equal(readHyaWallpaper(imported).nodes.at(-1).components[0].playbackProfile, 'stream');
+  const saved = captureJigsawSave(fixture(), 1042, { width: 900, height: 600, dataUrl: 'data:image/png;base64,aGVsbG8=' }, defaultWallpaper(), undefined, false, imported);
+  assert.deepEqual(decodePuzzleHya(encodeJigsawHya(saved)).saved.animation, imported);
+  source.resources.at(-1).uri = 'https://example.com/music.mp3';
+  assert.throws(() => parseHyaWallpaper(new Uint8Array(encodeAnimationBinary(source))), /内嵌/);
+});
 
 test('HYA v3 preserves dynamic media, glass cuts, settings and joined rotated progress', () => {
   const puzzle = createPuzzle(4, 5, 1.5, true, 1042, 'glass');
@@ -57,6 +154,17 @@ test('HYA and autosave preserve a fused pane after it moves outside the target',
   for(const modify of [d=>{d.glassFused='yes';},d=>{d.cutStyle='classic';delete d.glassPattern;},d=>{d.groups=save().groups;}]){
     const invalid=structuredClone(data);modify(invalid);assert.equal(isJigsawSaveData(invalid),false);
   }
+});
+
+test('Engine preferences restore language and skin independently of the saved puzzle', async () => {
+  const backend = new MemorySaveBackend();
+  const options = { gameId: 'jigsaw-puzzle', name: '星拼图设置', backend, validateData: isJigsawPreferences };
+  const original = { rows: 4, cols: 5, allowRotation: false };
+  await new SingleSlotGameSave(options).saveNow(original);
+  assert.deepEqual(await new SingleSlotGameSave(options).load(), original);
+  const next = { ...original, language: 'ja-JP', skin: 'crystal' };
+  await new SingleSlotGameSave(options).saveNow(next);
+  assert.deepEqual(await new SingleSlotGameSave(options).load(), next);
 });
 
 test('save restores identical seeded cuts, joined groups, position, rotation, stacking and moves', () => {
@@ -136,4 +244,35 @@ test('engine rejects an invalid saved partition and retains it until an explicit
   await assert.rejects(saves.saveNow(save()), 'a fallback board must not overwrite the unread partition');
   await saves.clear();
   assert.equal((await backend.list('jigsaw-puzzle')).length, 0);
+});
+
+test('jigsaw moves store small Engine progress references and never rewrite immutable media', async () => {
+  const backend = new MemorySaveBackend(), owner = new JigsawSave({ backend });
+  const data = save(); data.animation = { dataUrl: 'data:application/vnd.haiyue.animation;base64,' + 'AAAA'.repeat(32768) };
+  await owner.saveNow(data);
+  const before = await backend.list('jigsaw-puzzle-media');
+  for (let i = 0; i < 3; i++) { const next = structuredClone(data); next.moves = i + 1; await owner.saveNow(next); }
+  assert.deepEqual(owner.snapshot(), { mediaWrites: 1, progressWrites: 4 });
+  const stored = await backend.read('jigsaw-puzzle', 'autosave');
+  assert.equal(stored.data.storage, 'jigsaw-progress@2'); assert.equal(stored.data.animation, undefined); assert.equal(stored.data.image.dataUrl, undefined);
+  assert.ok(JSON.stringify(stored).length < 10000);
+  assert.deepEqual(await backend.list('jigsaw-puzzle-media'), before);
+  const restored = await new JigsawSave({ backend }).load(); assert.equal(restored.moves, 3); assert.deepEqual(restored.animation, data.animation);
+});
+
+test('legacy full saves migrate and failed media replacement preserves the committed puzzle', async () => {
+  class FailingBackend extends MemorySaveBackend { fail = false; async write(envelope) { if (this.fail && envelope.gameId === 'jigsaw-puzzle') throw new Error('write failed'); return super.write(envelope); } }
+  const backend = new FailingBackend(), data = save();
+  await new SingleSlotGameSave({ gameId: 'jigsaw-puzzle', name: 'legacy', backend, validateData: isJigsawSaveData }).saveNow(data);
+  const owner = new JigsawSave({ backend }); assert.deepEqual(await owner.load(), data); await owner.saveNow(data);
+  backend.fail = true; const next = save(); next.image.dataUrl += 'AAAA';
+  await assert.rejects(owner.saveNow(next), /write failed/); backend.fail = false;
+  assert.deepEqual(await new JigsawSave({ backend }).load(), data); assert.equal((await backend.list('jigsaw-puzzle-media')).length, 1);
+});
+
+test('missing media blocks autosave and preserves its progress reference until explicit reset', async () => {
+  const backend = new MemorySaveBackend(), owner = new JigsawSave({ backend }); await owner.saveNow(save());
+  const before = await backend.read('jigsaw-puzzle', 'autosave'); await backend.delete('jigsaw-puzzle-media', before.data.mediaId);
+  const broken = new JigsawSave({ backend }); await assert.rejects(broken.load(), /素材存档/); await assert.rejects(broken.saveNow(save()));
+  assert.deepEqual(await backend.read('jigsaw-puzzle', 'autosave'), before); await broken.clear(); await broken.saveNow(save()); assert.ok(await broken.load());
 });

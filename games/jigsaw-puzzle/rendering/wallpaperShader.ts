@@ -14,12 +14,17 @@ struct Varying { @builtin(position) position:vec4f, @location(0) uv:vec2f, @loca
  o.world=vec2f(local.x*pose.z-local.y*pose.w,local.x*pose.w+local.y*pose.z)+pose.xy;o.rotation=pose.zw;return o;
 }
 fn hash(n:f32)->f32 { return fract(sin(n*127.1)*43758.5453); }
+fn mediaColor(uv:vec2f)->vec3f {
+ let color=textureSampleLevel(media,linearSampler,uv,0).rgb;
+ if(u.fusion.w>.5){return select(pow((color+.055)/1.055,vec3f(2.4)),color/12.92,color<=vec3f(.04045));}
+ return color;
+}
 fn picture(sourceUV:vec2f)->vec3f {
  let t=u.clock.x*u.pointer.w;let strength=u.pointer.z;
  var uv=sourceUV;let pointer=u.pointer.xy-.5;
  if(u.clock.z>.5){uv=(uv-.5)*.94+.5+pointer*.045;}
  if(u.clock.y>1.5&&u.clock.y<2.5){uv+=vec2f(sin(uv.y*16.0+t),cos(uv.x*14.0-t*.8))*.018*strength;}
- var color=textureSampleLevel(media,linearSampler,clamp(uv,vec2f(0),vec2f(1)),0).rgb;
+ var color=mediaColor(clamp(uv,vec2f(0),vec2f(1)));
  if(u.clock.y>.5&&u.clock.y<1.5){
   var light=vec3f(0);let p=uv+pointer*.08;
   for(var i=0;i<4;i++){
@@ -78,9 +83,9 @@ fn picture(sourceUV:vec2f)->vec3f {
   if(inWindow){
    let refracted=clamp(uv+bend/u.dimensions.zw,vec2f(0),vec2f(1));
    color=picture(refracted);
-   let raw=textureSampleLevel(media,linearSampler,refracted,0).rgb;
-   let red=textureSampleLevel(media,linearSampler,clamp(refracted+normal*edge*.003,vec2f(0),vec2f(1)),0).r;
-   let blue=textureSampleLevel(media,linearSampler,clamp(refracted-normal*edge*.003,vec2f(0),vec2f(1)),0).b;
+   let raw=mediaColor(refracted);
+   let red=mediaColor(clamp(refracted+normal*edge*.003,vec2f(0),vec2f(1))).r;
+   let blue=mediaColor(clamp(refracted-normal*edge*.003,vec2f(0),vec2f(1))).b;
    color+=vec3f(red-raw.r,0,blue-raw.b)*.8;alpha=.985;
   }else{
    let screen=u.viewport.xy+(v.world-u.surface.xy)*u.viewport.z;

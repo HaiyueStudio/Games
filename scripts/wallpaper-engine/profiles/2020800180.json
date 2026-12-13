@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "artworkSha256": "4a2d31b0642753833a809e311739e9be768875117fc234423d3ff02f73a37dba",
+  "fogNode": "particle-51",
+  "clouds": [
+    { "id": "upper-left", "rect": [0.02, 0.01, 0.46, 0.3] },
+    { "id": "lower-left", "rect": [0.13, 0.5, 0.54, 0.99] },
+    { "id": "right", "rect": [0.48, 0.45, 0.92, 0.99] }
+  ]
+}

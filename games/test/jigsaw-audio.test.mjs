@@ -19,15 +19,15 @@ function fixture() {
   return { audio: new JigsawAudio(backend), backend, played, stopped };
 }
 
-test('wood atlas matches its generation record and the manifest', () => {
-  const png = readFileSync(new URL('../jigsaw-puzzle/assets/wood-ui.png', import.meta.url));
-  const provenance = JSON.parse(readFileSync(new URL('../jigsaw-puzzle/assets/wood-ui.provenance.json', import.meta.url)));
+for (const skin of ['wood', 'crystal']) test(`${skin} atlas matches its generation record and the manifest`, () => {
+  const png = readFileSync(new URL(`../jigsaw-puzzle/assets/${skin}-ui.png`, import.meta.url));
+  const provenance = JSON.parse(readFileSync(new URL(`../jigsaw-puzzle/assets/${skin}-ui.provenance.json`, import.meta.url)));
   const entry = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url))).entries.find(entry => entry.id === 'jigsaw-puzzle');
   assert.equal(png.subarray(1, 4).toString('ascii'), 'PNG');
   assert.equal(png.readUInt32BE(16), provenance.width); assert.equal(png.readUInt32BE(20), provenance.height);
   assert.equal(provenance.height % 4, 0);
   assert.equal(createHash('sha256').update(png).digest('hex'), provenance.sha256);
-  assert.ok(entry.assets.includes('jigsaw-puzzle/assets/wood-ui.png')); assert.ok(provenance.prompt.length > 0);
+  assert.ok(entry.assets.includes(`jigsaw-puzzle/assets/${skin}-ui.png`)); assert.ok(provenance.prompt.length > 0);
 });
 
 test('four distinct original WAV assets are reproducible, quiet at boundaries, and manifest-backed', () => {
