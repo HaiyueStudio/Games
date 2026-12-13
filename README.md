@@ -149,21 +149,37 @@ See [controller mappings and verification](games/gamepad/README.md) and
 
 ## Local development
 
-Use Node.js 22.22.2, a compatible Node 24 (24.15+), or Node 26. Games installs published npm packages:
-Engine, Extensions and animation-spec **0.3.0**, and UI **0.2.2**. Versions and integrity hashes are
-locked in `package-lock.json`; runtime packages no longer come from sibling repositories.
-Some tests share PNG/GPU audit helpers from `../Engine`; Pages checks out those helpers but does not build
-or install Engine/UI candidate packages:
+Use Node.js 22.22.2, a compatible Node 24 (24.15+), or Node 26. The lockfile installs
+published Engine/Extensions/animation-spec 0.3.0 and UI 0.2.2. Star Jigsaw currently needs
+additional HYA capabilities from the **reviewed Engine commit in
+[`config/engine-candidate.json`](config/engine-candidate.json)**. Keep that exact Engine
+checkout at `../Engine`, then build and install its public packages before validating all games:
 
 ```bash
 npm ci
+cd ../Engine
+npm ci
+npm run build -w ./shader-language
+npm run build -w ./engine
+npm run build -w ./animation-spec
+npm run build -w ./extensions
+npm run pack:candidates
+cd ../Games
+npm run deps:local -- --engine-only
+node scripts/engine-candidate.mjs verify
 npm run workspaces:check
 npm run typecheck
 npm test
 npm run build
 ```
 
-The repository uses **npm workspaces + Lerna 10 / Nx task caching**. Each of the 31
+Tests share PNG/GPU audit helpers from Engine. Sky Strike's existing cross-platform music test
+also reads `../Native/examples/sky-strike/scripts/sync-game-assets.mjs`; keep that source file
+available. Pages sparsely checks out the Native commit pinned in its workflow and does not
+build Native. Pages builds/installs the same frozen Engine candidate used above; UI and the
+published controller aliases retain their locked versions. See [the verification source contract](MONOREPO.md#reviewed-engine-candidate-for-pages).
+
+The repository uses **npm workspaces + Lerna 10 / Nx task caching**. Each of the 35
 manifest games is a private package; the lobby, host and shared runtime form the
 platform package. Source and published URLs remain under `games/<id>`.
 
@@ -187,6 +203,7 @@ repositories during development:
 ```bash
 cd ../Engine
 npm ci
+npm run build
 npm run pack:candidates
 
 cd ../UI

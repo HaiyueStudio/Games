@@ -43,6 +43,17 @@ jobs:
           cache: npm
           cache-dependency-path: Games/package-lock.json
 
+      # Preserve the existing web/native music packaging contract without a full Native build.
+      - name: Check out pinned native asset contract
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          repository: HaiyueStudio/Native
+          ref: 2d50a4befb71975c848ea4c166577fe5c27240d0
+          path: Native
+          sparse-checkout: examples/sky-strike/scripts/sync-game-assets.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Install Games dependencies
         working-directory: Games
         run: npm ci

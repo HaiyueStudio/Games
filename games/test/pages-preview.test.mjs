@@ -47,6 +47,14 @@ test('Pages deployment validates games and uploads the generated site', () => {
   assert.match(workflow, /node scripts\/engine-candidate.mjs verify/,
     'candidate packages must match their frozen source identity and expose required HYA capabilities');
   assert.match(workflow, /cache-dependency-path: Games\/package-lock\.json/);
+  const nativeCheckout = /- name: Check out pinned native asset contract[\s\S]*?(?=\n      - name:)/.exec(workflow)?.[0];
+  assert.ok(nativeCheckout, 'cross-platform asset checks require their explicit Native source');
+  assert.match(nativeCheckout, /repository: HaiyueStudio\/Native/);
+  assert.match(nativeCheckout, /ref: [a-f0-9]{40}\r?\n/);
+  assert.match(nativeCheckout, /path: Native\r?\n/);
+  assert.match(nativeCheckout, /sparse-checkout: examples\/sky-strike\/scripts\/sync-game-assets.mjs/);
+  assert.match(nativeCheckout, /sparse-checkout-cone-mode: false/);
+  assert.match(nativeCheckout, /persist-credentials: false/);
   assert.match(workflow, /working-directory: Games\r?\n\s+run: npm ci/);
   const uploadOffset = workflow.indexOf('actions/upload-pages-artifact@');
   const deployJobOffset = workflow.indexOf('\n  deploy:');

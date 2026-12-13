@@ -1,9 +1,12 @@
 # Games workspaces
 
-Games uses npm workspaces for installation and Lerna 10.1.1 (Nx task runner) for
+Games uses npm workspaces for installation and Lerna 10.1.3 (Nx task runner) for
 dependency ordering, scoped tasks and local caching. Run commands from this
 repository root after `npm ci`. Node 22.22.2 is pinned for CI; supported versions
 are `^22.22.2 || ^24.15.0 || ^26.0.0`.
+
+Full-checkout validation also needs the [reviewed HYA candidate and verification
+sources](#reviewed-engine-candidate-for-pages); `npm ci` alone restores published packages.
 
 ## Layout and ownership
 
@@ -107,6 +110,11 @@ candidate to npm or rewrite the published-version Games lockfile. A local `npm c
 published packages, so developers using HYA must rebuild/install the reviewed candidate again.
 The workflow implementation is present; completion of a particular Pages run must be established
 from that run rather than inferred from a successful local candidate build.
+
+The existing Sky Strike music test also checks Native's asset staging list. Keep
+`../Native/examples/sky-strike/scripts/sync-game-assets.mjs` available for this cross-platform
+contract. Pages sparsely checks out that one file from the full Native SHA pinned in the workflow;
+it does not build Native. The original music/packaging assertions remain enabled.
 
 Star Jigsaw also builds `hya-import.worker.js` before its game bundle. Import, saved-material
 restoration and portable-HYA export use this dedicated worker with bounded messages and explicit

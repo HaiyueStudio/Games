@@ -22,6 +22,7 @@ JP01–JP07 均为 **RESOLVED**。下方保留的 NEW 发现与原始数字属�
 
 - 全仓类型检查通过；37个项目共 **1,651项测试**通过；35个游戏和平台构建通过；预览发布包含全部35个游戏与拼图worker。[类型](artifacts/tech-debt-audit/20261213/fix-games-typecheck.log) · [测试](artifacts/tech-debt-audit/20261213/fix-games-tests.log) · [构建](artifacts/tech-debt-audit/20261213/fix-games-build.log) · [预览](artifacts/tech-debt-audit/20261213/fix-preview.log)
 - 最终候选定向回归 **49/49**，门禁/工作流策略 **21/21**。[定向](artifacts/tech-debt-audit/20261213/fix-games-focused-final.log) · [策略](artifacts/tech-debt-audit/20261213/fix-games-policy.log)
+- 首次远端 [Pages #112](https://github.com/HaiyueStudio/Games/actions/runs/49100174574) 已通过冻结引擎构建、身份核验、全仓类型和HYA测试，随后暴露既有 Sky Strike 音乐测试对 Native 兄弟源码文件的依赖。工作流补齐该文件的固定SHA稀疏检出，保留原断言；没有构建 Native 或跳过失败用例。工作流策略与原音乐回归 **4/4**：[fix-pages-native-contract.log](artifacts/tech-debt-audit/20261213/fix-pages-native-contract.log)。
 - 原生 Chrome/WebGPU 四组 **53项检查**通过：HYA导入/存档/导出/错误28，云和枝条运动7，云副本与残雾12，4K清晰度/放大零纹理分配6。最终离开场景时拼图GPU资源归零。[fix-native-browser.log](artifacts/tech-debt-audit/20261213/fix-native-browser.log)
 - 普通图片/视频动态背景、轮廓混色与琉璃碰撞另 **86项检查**通过：[fix-puzzle-browser.log](artifacts/tech-debt-audit/20261213/fix-puzzle-browser.log)。
 - 本机64块琉璃/4096×2304持续采样 **31.71秒**：显示帧p99 **16.745ms**，最大16.975ms，**0主线程长任务、0音乐纠正seek、0素材重写**，三次整理产生三次小进度保存；音乐与墙钟相差约45ms。[持续播放](artifacts/gamepad/hya-profile-audit-fixes-glass4k.json)
