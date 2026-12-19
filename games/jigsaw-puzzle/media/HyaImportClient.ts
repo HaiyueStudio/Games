@@ -1,7 +1,7 @@
 import type { ParsedAnimation } from '@haiyue/animation-spec';
 import type { JigsawSaveData } from '../save/saveState';
 import type { SavedHya } from './settings';
-import { HYA_IMPORT_PROTOCOL, HYA_IMPORT_TIMEOUT_MS, MAX_HYA_IMPORT_BYTES, type HyaImportOperation, type HyaImportRequest, type HyaImportResult } from './hyaImportProtocol';
+import { HYA_DOCUMENT_LIMITS, HYA_IMPORT_PROTOCOL, HYA_IMPORT_TIMEOUT_MS, MAX_HYA_IMPORT_BYTES, hyaBuffer, type HyaImportOperation, type HyaImportRequest, type HyaImportResult } from './hyaImportProtocol';
 
 export interface HyaImportWorker {
   onmessage: ((event: MessageEvent<unknown>) => void) | null;
@@ -16,7 +16,7 @@ const record = (value: unknown): value is Record<string, unknown> => !!value && 
 function validDocument(value: unknown): value is ParsedAnimation {
   if (!record(value) || !record(value.canvas)) return false;
   return value.format === 'haiyue-animation' && value.version === '1.0' && ['binary', 'json'].includes(String(value.source))
-    && Array.isArray(value.nodes) && value.nodes.length <= 256 && Array.isArray(value.resources) && value.resources.length <= 32
+    && Array.isArray(value.nodes) && value.nodes.length <= HYA_DOCUMENT_LIMITS.maxNodes && Array.isArray(value.resources) && value.resources.length <= HYA_DOCUMENT_LIMITS.maxResources
     && Array.isArray(value.tracks) && Array.isArray(value.extensionsUsed) && Array.isArray(value.extensionsRequired) && record(value.extensions)
     && [value.canvas.width, value.canvas.height].every(n => Number.isInteger(n) && Number(n) > 0 && Number(n) <= 8192);
 }
@@ -41,7 +41,7 @@ export class HyaImportClient {
   }
   async import(bytes: Uint8Array, signal: AbortSignal): Promise<Extract<HyaImportResult, { kind: 'animation' | 'puzzle' }>> {
     if (bytes.byteLength > MAX_HYA_IMPORT_BYTES) throw new Error('HYA 文件超过 60 MB');
-    const buffer = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer as ArrayBuffer : bytes.slice().buffer;
+    const buffer = hyaBuffer(bytes);
     return await this.run({ operation: 'import', bytes: buffer }, signal, [buffer]) as Extract<HyaImportResult, { kind: 'animation' | 'puzzle' }>;
   }
   async restore(animation: SavedHya, signal: AbortSignal): Promise<ParsedAnimation> {
@@ -49,7 +49,7 @@ export class HyaImportClient {
     const result = await this.run({ operation: 'restore', animation: { dataUrl: animation.dataUrl } }, signal);
     return (result as Extract<HyaImportResult, { kind: 'restored' }>).document;
   }
-  async export(saved: JigsawSaveData, signal: AbortSignal): Promise<Uint8Array> {
+  async export(saved: JigsawSaveData, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
     const result = await this.run({ operation: 'export', saved }, signal);
     return new Uint8Array((result as Extract<HyaImportResult, { kind: 'exported' }>).bytes);
   }

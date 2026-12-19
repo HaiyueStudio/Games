@@ -75,7 +75,7 @@ async function run(name, fixture, query, exercise) {
   if (name === 'lobby-glass') sourceInputs.push('games/test/fixtures/launcher/glass-checker.svg');
   sourceInputs.push('games/gamepad/connections.ts', 'games/gamepad/connectionMonitor.ts', 'games/gamepad/ui/ConnectionNotifications.ts', 'games/gamepad/ui/connectionNoticeArt.ts');
   if (gameId === 'jigsaw-puzzle') sourceInputs.push('games/test/fixtures/jigsaw/portrait.svg', 'games/test/fixtures/jigsaw/broken.svg', 'games/test/fixtures/jigsaw/rim-colors.svg', 'games/save/SingleSlotGameSave.ts',
-    'scripts/verify-gamepad.mjs', 'scripts/gamepad-cases.mjs',
+    'scripts/verify-gamepad.mjs', 'scripts/gamepad-cases.mjs', 'games/test/fixtures/jigsaw/shader-hya.mjs',
     'games/test/fixtures/jigsaw/native-hya.json', 'scripts/wallpaper-engine/formats.mjs', 'scripts/wallpaper-engine/convert.mjs', 'scripts/convert-wallpaper-hya.mjs',
     'scripts/wallpaper-engine/cloud-motion.mjs', 'scripts/wallpaper-engine/decode-image.mjs', 'scripts/wallpaper-engine/decode-image.ps1', 'scripts/wallpaper-engine/profiles/2020800180.json',
     'games/jigsaw-puzzle/assets/wood-ui.png', 'games/jigsaw-puzzle/assets/wood-ui.provenance.json', 'games/session/audio.ts', 'scripts/generate-jigsaw-audio.mjs',
@@ -1401,6 +1401,25 @@ await run('fruit-ninja','games/fruit-ninja/index.html',{gamepadVerify:1,seed:104
   check((await state()).audio.backend.buffers===9&&(await state()).audio.backend.voices===0&&(await state()).audio.backend.state==='locked','reload recreates nine buffers with no old voices or autoplay');
 });
 
+/** Chrome may still update the downloaded file's metadata after its final name appears. */
+async function snapshotJigsawDownload(directory) {
+  let previous;
+  for(let i=0;i<100;i++){
+    const name=readdirSync(directory).find(file=>file.endsWith('.hya'));
+    if(name){
+      const bytes=readFileSync(resolve(directory,name));
+      if(bytes.length && previous?.equals(bytes)){
+        const path=resolve(directory,'reimport.hya');
+        writeFileSync(path,bytes);
+        return {path,bytes};
+      }
+      previous=bytes;
+    }
+    await delay(50);
+  }
+  throw new Error('No complete HYA download in '+directory);
+}
+
 async function jigsawControls({evaluate,cdp}) {
   const node=async id=>(await evaluate('__gameHud.nodes')).find(n=>n.id===id);
   const click=async p=>{
@@ -1427,6 +1446,61 @@ async function jigsawControls({evaluate,cdp}) {
   };
   return {node,click,press,open,button,choose};
 }
+
+await run('jigsaw-preview','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1042},async({evaluate,until,check,cdp})=>{
+  await until('window.__jigsaw?.ready && !__jigsaw.busy','jigsaw ready');
+  const controls=await jigsawControls({evaluate,cdp});
+  const inspect=async (name,landscape=false)=>{
+    await delay(250);
+    const {rect,visible}=await controls.node('reference-image');
+    const {image,view}=await evaluate('__jigsaw');
+    const canvas=await evaluate('document.querySelector("canvas").getBoundingClientRect().toJSON()');
+    const shot=await cdp.call('Page.captureScreenshot',{format:'png'});
+    const bytes=Buffer.from(shot.result.data,'base64');
+    writeFileSync(resolve(output,'jigsaw-preview-'+name+'.png'),bytes);
+    const png=decodePng(bytes), scale=png.width/await evaluate('innerWidth');
+    // Measure the lake's sun or the portrait fixture's cream circle in the rendered pixels.
+    const [cx,cy,diameter]=landscape?[892,170,180]:[250,260,300];
+    const fit=Math.min(view.width*.9/image.width,view.height*.9/image.height,580/image.width);
+    const x=Math.round((canvas.x+canvas.width/2+(cx-image.width/2)*fit)*scale);
+    const y=Math.round((canvas.y+view.y+view.height/2+(cy-image.height/2)*fit)*scale);
+    const inCircle=(x,y)=>{
+      const i=(y*png.width+x)*4;
+      return landscape ? png.data[i]>190 && png.data[i+1]<160 && png.data[i+2]<110
+        : png.data[i]>210 && png.data[i+1]>185 && png.data[i+2]>145;
+    };
+    const radius=(dx,dy)=>{let r=0;while(r<Math.max(png.width,png.height)&&inCircle(x+r*dx,y+r*dy))r++;return r;};
+    const w=radius(-1,0)+radius(1,0),h=radius(0,-1)+radius(0,1);
+    check(visible && rect.width<=view.width && rect.height<=view.height,name+' preview fits the desk');
+    check(w>30 && Math.abs(w-h)<=2 && Math.abs(w-diameter*fit*scale)<=3,name+' preview preserves the circle ('+w+' x '+h+')');
+  };
+  await controls.button('preview');
+  await inspect('lake',true);
+  await controls.button('preview');
+  // CSS transforms on a game host change display bounds without notifying ResizeObserver.
+  const scaledButton=await evaluate(`(()=>{
+    const canvas=document.querySelector("canvas");
+    canvas.style.transform="scaleY(.75)";
+    const bounds=canvas.getBoundingClientRect(),hud=__gameHud,button=hud.nodes.find(n=>n.id==="preview").rect;
+    return {x:bounds.x+(button.x+button.width/2)*bounds.width/hud.width,y:bounds.y+(button.y+button.height/2)*bounds.height/hud.height};
+  })()`);
+  await controls.click(scaledButton);await inspect('scaled-lake',true);
+  await evaluate('document.querySelector("canvas").style.transform=""');
+  for(const type of ['keyDown','keyUp'])await cdp.call('Input.dispatchKeyEvent',{type,code:'KeyV',key:'v'});
+  await until('!__gameHud.nodes.find(n=>n.id==="reference-image").visible','keyboard closes the preview');
+  const doc=await cdp.call('DOM.getDocument'),input=await cdp.call('DOM.querySelector',{nodeId:doc.result.root.nodeId,selector:'#image-upload'});
+  await cdp.call('DOM.setFileInputFiles',{nodeId:input.result.nodeId,files:[resolve(root,'games/test/fixtures/jigsaw/portrait.svg')]});
+  await until('__jigsaw.image.width===500 && !__jigsaw.busy','portrait ready');
+  await controls.button('preview');await inspect('portrait');
+  for(const [width,height] of [[390,844],[844,390]]){
+    await cdp.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:2,mobile:true});
+    await until(`__gameHud.width===${width} && __gameHud.height===${height}`,'preview viewport resize');
+    await inspect(width+'x'+height);
+  }
+  await controls.button('preview');await controls.choose('cut','glass');await controls.button('restart');
+  await until('__jigsaw.cutStyle==="glass" && !__jigsaw.busy','glass atlas ready');
+  await controls.button('preview');await inspect('glass');
+});
 
 await run('jigsaw-smoke','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1042},async({evaluate,until,check,cdp})=>{
   await until('window.__jigsaw?.ready && !__jigsaw.busy','jigsaw ready');
@@ -1651,6 +1725,12 @@ await run('jigsaw-impact','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed
   await until('__jigsaw.glassPattern==="impact-v3" && !__jigsaw.busy','continuous radial glass prepared');
   check(await evaluate('__jigsaw.placed===0 && !__jigsaw.complete && __jigsaw.atlas.refraction && __jigsaw.atlas.sharedTextures===4'),'clear glass starts outside the hidden picture with a bounded refraction environment');
   await capture('jigsaw-impact-clear');
+  const idle=await evaluate('__jigsaw.atlas.frames');await delay(300);
+  check(await evaluate('__jigsaw.atlas.frames==='+idle),'static glass issues no idle atlas redraws');
+  await mouse('mouseMoved',{x:300,y:310});
+  await until('__jigsaw.atlas.frames>'+idle,'pointer motion refreshes the glass glint');
+  const settled=await evaluate('__jigsaw.atlas.frames');await delay(180);
+  check(await evaluate('__jigsaw.atlas.frames==='+settled),'glass stops drawing again after pointer movement');
   for(const id of [0,1,2,3,6,8,9,11,12,15,18])await drag(id,{x:0,y:0});
   const partial=await state();check(partial.placed===11,'individual pieces snap to the fixed picture frame');
   await cdp.call('Input.dispatchMouseEvent',{type:'mouseWheel',...partial.board.center,deltaX:0,deltaY:-470});await delay(180);
@@ -1755,26 +1835,45 @@ await run('jigsaw-wallpaper','games/jigsaw-puzzle/index.html',{gamepadVerify:1,s
   check(JSON.stringify(await evaluate('({groups:__jigsaw.groups,wallpaper:__jigsaw.wallpaper,cutStyle:__jigsaw.cutStyle})'))===JSON.stringify(persisted),'refresh restores glass geometry, effects and progress');
   const downloads=resolve(output,'jigsaw-hya-'+Date.now());mkdirSync(downloads,{recursive:true});
   await cdp.call('Page.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});await button('导出 HYA');
-  let exported;
-  for(let i=0;i<100;i++){exported=readdirSync(downloads).find(file=>file.endsWith('.hya'));if(exported)break;await delay(50);}
-  check(!!exported,'HYA download completes');const exportPath=resolve(downloads,exported),bytes=readFileSync(exportPath);
+  const {path:exportPath,bytes}=await snapshotJigsawDownload(downloads);
+  check(bytes.length>0,'HYA download completes');
   check(bytes.readUInt32LE(4)===3,'export uses the HYA v3 binary container');
   await cdp.call('DOM.getDocument').then(async dom=>{
     const input=await cdp.call('DOM.querySelector',{nodeId:dom.result.root.nodeId,selector:'#image-upload'});
     await cdp.call('DOM.setFileInputFiles',{nodeId:input.result.nodeId,files:[exportPath]});
   });
   await until('!__jigsaw.busy && __jigsaw.saveStatus==="saved"','HYA import finishes');
+  check(await evaluate('!__jigsaw.importError'),'downloaded HYA loads without a file or parser error');
   check(JSON.stringify(await evaluate('({groups:__jigsaw.groups,wallpaper:__jigsaw.wallpaper,cutStyle:__jigsaw.cutStyle})'))===JSON.stringify(persisted),'HYA reimport preserves progress and effects');
   const video=await evaluate(`(async()=>{
     const canvas=document.createElement('canvas');canvas.width=160;canvas.height=90;const ctx=canvas.getContext('2d');
     ctx.fillStyle='#ff4020';ctx.fillRect(0,0,160,90);const stream=canvas.captureStream(0),track=stream.getVideoTracks()[0];
     const recorder=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8'}),chunks=[];
-    const done=new Promise(resolve=>{recorder.ondataavailable=e=>chunks.push(e.data);recorder.onstop=resolve;});recorder.start();
-    for(let i=0;i<8;i++){ctx.fillStyle=i%2?'#2563eb':'#ff4020';ctx.fillRect(0,0,160,90);await new Promise(requestAnimationFrame);track.requestFrame();await new Promise(resolve=>setTimeout(resolve,90));}
-    recorder.stop();await done;stream.getTracks().forEach(track=>track.stop());const blob=new Blob(chunks,{type:'video/webm'});
+    const done=new Promise((resolve,reject)=>{recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};recorder.onstop=resolve;recorder.onerror=e=>reject(e.error);});
+    let frames=0;
+    try {
+      recorder.start(180);
+      // Request before drawing. Wait for actual encoder output as well as eight submitted frames.
+      while(frames<8 || chunks.length<2){
+        if(frames===48)throw Error('VP8 fixture encoder produced fewer than two chunks');
+        await new Promise(requestAnimationFrame);track.requestFrame();
+        ctx.fillStyle=frames++%2?'#2563eb':'#ff4020';ctx.fillRect(0,0,160,90);
+        await new Promise(resolve=>setTimeout(resolve,90));
+      }
+      recorder.stop();await done;
+    } finally {
+      if(recorder.state!=='inactive')recorder.stop();
+      stream.getTracks().forEach(track=>track.stop());
+    }
+    const blob=new Blob(chunks,{type:'video/webm'});
     const bytes=await blob.arrayBuffer(),hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(v=>v.toString(16).padStart(2,'0')).join('');
+    const probe=document.createElement('video'),url=URL.createObjectURL(blob);
+    try {
+      await new Promise((resolve,reject)=>{probe.onloadeddata=resolve;probe.onerror=()=>reject(Error('Generated VP8 fixture is not decodable: '+blob.size+' bytes'));probe.src=url;});
+      if(probe.videoWidth!==160||probe.videoHeight!==90)throw Error('Unexpected VP8 fixture dimensions');
+    } finally {probe.removeAttribute('src');probe.load();URL.revokeObjectURL(url);}
     const dt=new DataTransfer();dt.items.add(new File([blob],'fixture.webm',{type:'video/webm'}));const input=document.querySelector('#image-upload');input.files=dt.files;input.dispatchEvent(new Event('change'));
-    return {bytes:blob.size,sha256:hash,base64:btoa(String.fromCharCode(...new Uint8Array(bytes))),recipe:'160x90 red/blue VP8, 8 explicitly requested frames, 90ms hold'};
+    return {bytes:blob.size,sha256:hash,base64:btoa(String.fromCharCode(...new Uint8Array(bytes))),recipe:'160x90 red/blue VP8, '+frames+' explicitly requested frames, 90ms hold'};
   })()`);
   check(video.bytes>100 && video.sha256.length===64,'real generated video fixture records byte length and SHA-256');
   const videoBytes=Buffer.from(video.base64,'base64');delete video.base64;
@@ -1797,6 +1896,89 @@ await run('jigsaw-wallpaper','games/jigsaw-puzzle/index.html',{gamepadVerify:1,s
   }
   await evaluate('dispatchEvent(new PageTransitionEvent("pagehide",{persisted:false}))');
   check(await evaluate('__jigsawGpu.textures.live===0 && __jigsawGpu.buffers.live===0 && __jigsaw.video.paused'),'leaving a dynamic puzzle releases all owned GPU resources and stops its decoder');
+});
+
+await run('jigsaw-shader','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1042},async({evaluate,until,check,cdp})=>{
+  await until('window.__jigsaw?.ready && !__jigsaw.busy','initial puzzle');
+  const controls=await jigsawControls({evaluate,cdp});
+  const {shaderFixture}=await import('../games/test/fixtures/jigsaw/shader-hya.mjs');
+  const sample=process.env.JIGSAW_SHADER_SAMPLE?.trim();
+  const file=sample?resolve(sample):resolve(output,'shader-fixture.hya');
+  if(!sample)writeFileSync(file,new Uint8Array(shaderFixture()));
+  if(!existsSync(file))throw new Error('Missing shader sample: '+file);
+  const doc=await cdp.call('DOM.getDocument'),input=await cdp.call('DOM.querySelector',{nodeId:doc.result.root.nodeId,selector:'#image-upload'});
+  await cdp.call('DOM.setFileInputFiles',{nodeId:input.result.nodeId,files:[file]});
+  await until('!__jigsaw.busy && (__jigsaw.hya || __jigsaw.importError)','ShaderLab import');
+  const error=await evaluate('__jigsaw.importError');if(error)throw new Error('ShaderLab import failed: '+error);
+  await until('__jigsaw.hya.time>0 && __jigsaw.hya.frames>1','shader playback');
+  const frame=async atlas=>createHash('sha256').update(await evaluate('__jigsawReadFrame('+atlas+')')).digest('hex');
+  const shot=async name=>writeFileSync(resolve(output,'jigsaw-shader-'+name+'.png'),Buffer.from((await cdp.call('Page.captureScreenshot',{format:'png'})).result.data,'base64'));
+  if(!sample){
+    const pixel=await evaluate('__jigsawReadPixel(320,160)');
+    check(Math.abs(pixel[0]-128)<2 && Math.abs(pixel[1]-191)<2,'Image receives resolution and parameter values');
+    // A press can arrive with no preceding move. The shader must retain its original point after release.
+    const view=await evaluate('__jigsaw.view');
+    const click={x:view.x+view.width*.28,y:view.y+view.height*.33};
+    await cdp.call('Input.dispatchMouseEvent',{type:'mousePressed',...click,button:'left',buttons:1,clickCount:1});
+    await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:click.x+15,y:click.y+9,button:'none',buttons:1});
+    await delay(120);
+    const down=await evaluate('__jigsawReadPixel(8,8)');
+    await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',x:click.x+15,y:click.y+9,button:'left',buttons:0,clickCount:1});
+    await delay(120);
+    const up=await evaluate('__jigsawReadPixel(8,8)');
+    check(Math.abs(down[0]-71)<=1 && Math.abs(down[1]-171)<=1 && down[2]===255 && up[0]===down[0] && up[1]===down[1] && up[2]===0,'shader receives bottom-left click origin and release');
+  }
+  const first=await frame(false),atlas=await frame(true);await delay(180);
+  check(first!==await frame(false) && atlas!==await frame(true),'shader animation reaches both RTT and puzzle atlas');
+  await controls.button('motion');const paused=await frame(false);await delay(200);
+  check(paused===await frame(false),'pausing holds the rendered shader');
+  await shot('pieces');await controls.button('preview');await delay(160);await shot('preview');await controls.button('preview');
+  if(!sample){
+    const reference=async effect=>{
+      await controls.choose('effect',effect);await controls.button('preview');await delay(120);
+      const {rect}=await controls.node('reference-image'),shot=await cdp.call('Page.captureScreenshot',{format:'png'});
+      const png=decodePng(Buffer.from(shot.result.data,'base64'));
+      const index=(Math.round(rect.y+rect.height/2)*png.width+Math.round(rect.x+rect.width/2))*4;
+      await controls.button('preview');
+      return [...png.data.subarray(index,index+3)];
+    };
+    const enhanced=await reference('aurora');
+    const url=await evaluate('__jigsawReadFrame(true)'),png=decodePng(Buffer.from(url.split(',')[1],'base64'));
+    const center=(png.width*(png.height>>1)+(png.width>>1))*4;
+    check(enhanced.every((v,i)=>Math.abs(v-png.data[center+i])<=4),'HYA preview samples the atlas with puzzle effects enabled');
+    const original=await reference('none');
+    check(Math.abs(original[0]-128)<3 && Math.abs(original[1]-191)<3 && original.some((v,i)=>Math.abs(v-enhanced[i])>5),'removing effects restores the full native preview');
+  }
+  await controls.button('motion');await until('__jigsaw.saveStatus==="saved"','shader saved');
+  await cdp.call('Page.reload');await until('window.__jigsaw?.hya?.time>0 && !__jigsaw.busy','shader restored');
+  check(await evaluate('__jigsaw.hya.unsupportedComponentCount===0 && !__jigsaw.importError'),'saved shader resumes on reload');
+  await controls.choose('cut','glass');await controls.button('restart');
+  await until('__jigsaw.cutStyle==="glass" && !!__jigsaw.hya && !__jigsaw.busy','glass shader puzzle');
+  const glassTime=await evaluate('__jigsaw.hya.time');await delay(180);
+  check(await evaluate('__jigsaw.atlas.refraction && __jigsaw.hya.time>'+glassTime),'refractive glass shares the live shader');
+  if(!sample){
+    const broken=resolve(output,'invalid-shader.hya');
+    writeFileSync(broken,new Uint8Array(shaderFixture(c=>c.passes[0].wgsl='not valid WGSL')));
+    const page=await cdp.call('DOM.getDocument'),upload=await cdp.call('DOM.querySelector',{nodeId:page.result.root.nodeId,selector:'#image-upload'});
+    const live=await evaluate('[__jigsawGpu.textures.live,__jigsawGpu.buffers.live]');
+    await cdp.call('DOM.setFileInputFiles',{nodeId:upload.result.nodeId,files:[broken]});
+    await until('!__jigsaw.busy && !!__jigsaw.importError','invalid WGSL rejected');
+    check((await controls.node('notice')).text.includes('素材无法读取'),'shader compilation failure keeps the media error message');
+    check(await evaluate('!!__jigsaw.hya && __jigsawGpu.textures.live==='+live[0]+' && __jigsawGpu.buffers.live==='+live[1]),'failed compilation preserves the active wallpaper and releases new GPU resources');
+    await evaluate(`{
+      const create=GPUDevice.prototype.createRenderPipelineAsync;
+      GPUDevice.prototype.createRenderPipelineAsync=function(desc){
+        if(desc.label!=='Jigsaw HYA Image')return create.call(this,desc);
+        window.__pendingShader=true;
+        return new Promise(()=>{});
+      };
+    }`);
+    await cdp.call('DOM.setFileInputFiles',{nodeId:upload.result.nodeId,files:[file]});
+    await until('window.__pendingShader && __jigsaw.busy','shader pipeline pending');
+  }
+  await evaluate('dispatchEvent(new PageTransitionEvent("pagehide",{persisted:false}))');
+  await until('!__jigsaw.busy','leaving cancels pending shader compilation');
+  check(await evaluate('__jigsawGpu.textures.live===0 && __jigsawGpu.buffers.live===0'),'shader resources released on exit');
 });
 
 await run('jigsaw-hya','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1042},async({evaluate,until,check,cdp})=>{
@@ -1827,8 +2009,8 @@ await run('jigsaw-hya','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:10
   await cdp.call('Page.reload');await until('window.__jigsaw?.hya && !__jigsaw.busy','native HYA restored');
   check(JSON.stringify(await evaluate('__jigsaw.groups'))===positions,'refresh restores the embedded animation and all puzzle positions');
   const downloads=resolve(output,'native-hya-export-'+Date.now());mkdirSync(downloads,{recursive:true});await cdp.call('Page.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});await controls.button('export');
-  let exported;for(let i=0;i<100;i++){exported=readdirSync(downloads).find(file=>file.endsWith('.hya'));if(exported)break;await delay(50);}
-  check(!!exported,'puzzle with native HYA exports to a portable game HYA');await upload(resolve(downloads,exported));
+  const exported=await snapshotJigsawDownload(downloads);
+  check(exported.bytes.length>0,'puzzle with native HYA exports to a portable game HYA');await upload(exported.path);
   check(JSON.stringify(await evaluate('__jigsaw.groups'))===positions,'exported native HYA reimports with unchanged puzzle progress');
   // Pixel coverage for the engine effects, isolated from particle and timeline motion.
   {
@@ -1844,7 +2026,17 @@ await run('jigsaw-hya','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:10
     Object.assign(source,{canvas:{width:64,height:64,coordinateSystem:'screen-y-down'},tracks:[],resources:[resource('art',64,64,pixels),resource('normal',16,16,normals,true),resource('mask',64,64,mask,true)],nodes:[{id:'art',transform:{position:[32,32]},components:[{type:'sprite2d',resource:'art',size:[64,64]}]}]});
     const effectId='org.haiyue.image-effects@1';source.extensionsUsed=[effectId];source.extensionsRequired=[effectId];
     const loadEffect=async(name,effect)=>{source.extensions={[effectId]:{version:1,content:effect?[effect]:[],composition:[]}};const file=resolve(output,'native-effect-'+name+'.hya');writeFileSync(file,new Uint8Array(encodeAnimationBinary(source)));await upload(file);};
-    const sample=async()=>{const node=await controls.node('reference-image'),shot=await cdp.call('Page.captureScreenshot',{format:'png'}),png=decodePng(Buffer.from(shot.result.data,'base64')),samples=[];for(let y=4;y<60;y++)for(let x=4;x<60;x++){const px=Math.floor(node.rect.x+node.rect.width*x/64),py=Math.floor(node.rect.y+node.rect.height*y/64);samples.push({x,value:png.data[(py*png.width+px)*4]});}return samples;};
+    const sample=async()=>{
+      const {rect}=await controls.node('reference-image'),shot=await cdp.call('Page.captureScreenshot',{format:'png'});
+      const png=decodePng(Buffer.from(shot.result.data,'base64')),samples=[];
+      // The square fixture is centered with fit:contain. The side margins show the moving puzzle underneath.
+      const side=Math.min(rect.width,rect.height),left=rect.x+(rect.width-side)/2,top=rect.y+(rect.height-side)/2;
+      for(let y=4;y<60;y++)for(let x=4;x<60;x++){
+        const px=Math.floor(left+side*x/64),py=Math.floor(top+side*y/64);
+        samples.push({x,value:png.data[(py*png.width+px)*4]});
+      }
+      return samples;
+    };
     const diff=(a,b,min=0,max=64)=>{let sum=0,n=0;for(let i=0;i<a.length;i++)if(a[i].x>=min&&a[i].x<max){sum+=Math.abs(a[i].value-b[i].value);n++;}return sum/n;};
     await loadEffect('plain');await controls.button('preview');const plain=await sample();await controls.button('preview');
     const authoredPixel=await evaluate('__jigsawReadPixel(10,4)');
@@ -1856,7 +2048,8 @@ await run('jigsaw-hya','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:10
     check(diff(plain,bloom)>1,'bloom spreads bright source energy to neighboring pixels');
     await loadEffect('water',{kind:'displacement',normal:'normal',mask:'mask',strength:.15,normalScale:[1,1],secondaryScale:1.333,flow1:[1,0],flow2:[-.4,0]});await controls.button('preview');
     const water=await sample();await delay(350);const moved=await sample();await controls.button('preview');
-    check(diff(water,moved,4,26)<.5&&diff(water,moved,38,60)>2,'scrolling normals animate the masked area while unmasked pixels remain fixed');
+    const fixedDiff=diff(water,moved,4,26),movingDiff=diff(water,moved,38,60);
+    check(fixedDiff<.5&&movingDiff>2,'scrolling normals animate the masked area while unmasked pixels remain fixed ('+fixedDiff+', '+movingDiff+')');
     // Inline effect tracks must not be mistaken for an immutable background prefix.
     const blue=Buffer.alloc(8*8*4);for(let i=0;i<blue.length;i+=4)blue.set([0,0,255,255],i);
     Object.assign(source,{duration:4,resources:[resource('art',8,8,blue)],nodes:[{id:'art',transform:{position:[32,32]},components:[{type:'sprite2d',resource:'art',size:[64,64]}],effects:[{kind:'opacity',opacity:0,opacityTrack:{times:[0,1],values:[0,1],valueSize:1,interpolation:'linear'}}]}]});

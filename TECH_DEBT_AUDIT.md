@@ -1,5 +1,81 @@
 # Games 技术债审计 · 星拼图 / HYA
 
+## 2026-12-19 复审
+
+基线为 `01a8dbf` 加工作区的原图与 ShaderLab 改动。审查范围是星拼图的导入、存档、渲染、交互、预览、测试及其构建依赖。以下定位指向修复后的代码。JP01–JP07 沿用上次结论，早先记录和其他游戏的结论保留在后文。
+
+### 执行摘要
+
+- **JP08、JP09** 修复首次导入和恢复时的预算差异，拒绝越界的着色器参数与损坏的预设。新增的三组测试在修改前均能复现问题，见 `artifacts/jigsaw-cr-before.log`。
+- **JP10、JP11** 去掉 Worker 的整文件冗余复制。静态玻璃按画面实际变化重绘，融合、折射与动画仍会更新。
+- **JP12–JP15** 将编译等待纳入取消和超时范围，修复按下坐标、叠加特效后的参考图和媒体错误提示。
+- **JP16** 将构建工具共同使用的 semver 修订至 7.8.6。Lerna 和 Nx 版本保持不变。
+- **JP17** 修正极窄封面的零尺寸边界，并更新 HYA 音频与分辨率说明。
+- **JP18** 对视频和 HYA 的浏览器验证增加输入完整性检查。
+
+### 架构与审查方法
+
+游戏由 `games/jigsaw-puzzle/main.ts:1` 进入。JigsawGame 负责选择素材、准备新场景和切换所有权。导入、存档恢复和导出使用专用 Worker，分流点在 `games/jigsaw-puzzle/media/hyaImportTask.ts:14`。HYA 的解析注册表决定哪些扩展可进入游戏，运行时注册表决定它们如何绘制。这两个环节都需要认识着色器。
+
+HyaWallpaper 持有一张离屏纹理。普通动画走二维系统，独立 Image 通道直接写目标。WallpaperAtlas 将纹理按切割区域、玻璃位置和内置效果合成，预览按是否叠加额外效果选取原始纹理或图集区域。每帧需检查的是源帧、变换、融合和指针等输入。文件解析、封面回读和存档序列化只应发生在导入或保存阶段。见 `games/jigsaw-puzzle/media/HyaWallpaper.ts:30`、`games/jigsaw-puzzle/rendering/WallpaperAtlas.ts:120`、`games/jigsaw-puzzle/game/JigsawGame.ts:222`。
+
+检查了九个维度。通过根目录及游戏 README、MONOREPO、HYA 文档和包清单核对架构与依赖，查看最近 200 条以内的提交和六个月统计。在 43 个源文件、测试与脚本中按行数和修改次数各取前 20，交集包含 `scripts/verify-gamepad.mjs`、`JigsawGame.ts` 和 `JigsawHud.ts`。统计和历史存入本地 `artifacts/tech-debt-audit/20261219/` 下的 `orientation.json`、`history-200.txt` 与 `history-six-months.txt`。未安装 knip、madge、depcheck，未额外引入分析依赖。
+
+### 发现与处理
+
+表内相对路径以 `games/jigsaw-puzzle/` 为起点，标明仓库根目录的除外。S 表示局部修改，M 表示需要跨模块或浏览器验证。NEW 表示本次新增，RESOLVED 表示已修复。
+
+| ID | 类别 | 文件与行号 | 严重程度 | 工作量 | 触发与影响 | 修复与验证 |
+| --- | --- | --- | --- | --- | --- | --- |
+| JP08 NEW · RESOLVED | 输入预算 | `save/hya.ts:11`、`media/hyaImportProtocol.ts:8`、`media/hyaSource.ts:12` | Medium | S | 包含 257 个空节点的合法拼图进度外壳能绕过原生文档的 256 节点上限。 | 两条解码路径共享节点、组件和资源限制，保留总组件数复核。见 `../test/jigsaw-hya-import.test.mjs:69`。 |
+| JP09 NEW · RESOLVED | 着色器合同 | `media/hyaShader.ts:23`、`media/hyaShader.ts:44` | Medium | S | 浮点参数范围为 0–1 时仍接受 999，预设也可为 null。非法数值会被写进着色器常量。 | 对当前值、初始值、预设使用同一类型与范围检查，限制名称、槽位及步长。见 `../test/jigsaw-hya-import.test.mjs:94`。 |
+| JP10 NEW · RESOLVED | 内存与传输 | `media/hyaImportProtocol.ts:11`、`save/hya.ts:31`、`media/hyaImportTask.ts:26` | Medium | S | 已转移的完整文件在解析前又复制一次，导出也复制刚生成的缓冲。 | 完整 ArrayBuffer 直接使用，子视图和共享内存按范围复制。下载 Blob 直接使用转移后的视图，见 `game/JigsawGame.ts:330`。测试验证对象身份与字节边界，见 `../test/jigsaw-hya-import.test.mjs:48`。 |
+| JP11 NEW · RESOLVED | 渲染性能 | `rendering/WallpaperAtlas.ts:133`、`rendering/WallpaperAtlas.ts:138` | Medium | M | 没有视频、动画或时间特效的玻璃画面仍按约 30 Hz 提交图集绘制。 | 单独判断时间驱动、源帧、几何与指针。融合进度也参与失效判定。见仓库根目录 `scripts/verify-gamepad.mjs:1729`。 |
+| JP12 NEW · RESOLVED | 资源生命周期 | `media/HyaWallpaper.ts:55`、`media/PuzzleShaderPass.ts:49` | Medium | M | 原有 15 秒计时在编译结束后才开始。一直不返回的管线会让加载在退出后仍挂起。 | 计时从初始化等待前开始，取消时结束宿主等待并回收资源，忽略晚到的管线。浏览器模拟挂起，见仓库根目录 `scripts/verify-gamepad.mjs:1968`。 |
+| JP13 NEW · RESOLVED | 输入 | `game/JigsawGame.ts:344`、`game/JigsawGame.ts:362`、`game/JigsawGame.ts:382` | Medium | S | 按下前没有移动或按下后立即移动时，按帧采样会记录错误的起点。 | 按下、移动、释放、取消分别同步着色器，拖动时过滤其他触点。测试读取 WGSL 输出的起点与按键状态。 |
+| JP14 NEW · RESOLVED | 预览一致性 | `game/JigsawGame.ts:222`、`game/JigsawGame.ts:281` | Medium | S | HYA 上叠加极光等效果后，拼块使用图集，原图仍显示未经处理的纹理。 | 启用附加效果时绑定图集参考区，关闭时恢复原生纹理和完整 UV。见仓库根目录 `scripts/verify-gamepad.mjs:1948`。 |
+| JP15 NEW · RESOLVED | 错误反馈 | `game/JigsawGame.ts:145`、`game/JigsawGame.ts:215` | Low | S | 解析 HYA 后会重写 source，后续编译错误会提示图片无效。 | 提前保留素材类型，测试实际通知文字及旧场景资源。 |
+| JP16 NEW · RESOLVED | 构建依赖 | 仓库根目录 `package.json:67`、`package-lock.json:7827` | Medium | S | npm 将 [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) 同时归于 semver 7.8.5、Lerna 和 Nx。风险在构建工具的版本范围解析。 | 覆盖为 7.8.6，锁文件仅变更此包。已检查两个消费者实际加载的版本，复查为 0 项已知漏洞。 |
+| JP17 NEW · RESOLVED | 封面与文档 | `media/HyaWallpaper.ts:117`、`README.md:9` | Low | S | 4096×1 缩小为最长边 1400 时短边舍入为 0。README 同时混淆了原生渲染和封面尺寸，漏列内嵌音频。 | 两边至少保留 1 像素，分别说明渲染和保存限制。极端比例为算术边界检查，未评估其游戏可玩性。 |
+| JP18 NEW · RESOLVED | 测试可靠性 | 仓库根目录 `scripts/verify-gamepad.mjs:1405`、`scripts/verify-gamepad.mjs:1858`、`scripts/verify-gamepad.mjs:1872` | Medium | S | 一次录制仅写出 110 字节的 WebM 文件头，却通过旧大小检查。另一次下载回读遇到文件不可读，原脚本只等待文件名出现。 | 在绘制前请求帧，等待编码输出并检查真实解码尺寸。HYA 连续两次读取内容相同后生成回读副本，并断言导入无错误。文件不可读的底层原因未确定。 |
+
+### 优先五项与改动轮廓
+
+1. JP08 将解析限制集中到 Worker 协议，进度和原生动画在进入分流前使用相同的数量限制。
+2. JP09 用槽位索引查找声明，按声明检查当前值、初始值和每个预设，拒绝无效输入后才允许创建 GPU 对象。
+3. JP12 让初始化、编译与资源轮询共享等待预算，退出时让等待结束并清理计时器。
+4. JP11 保留每帧的必要变化检测，将没有变化的静态图集拦在写入 uniform 和提交绘制之前。
+5. JP10 把精确字节范围的处理集中在传输边界，避免跨层反复复制。
+
+### 快速收益
+
+- [x] JP08、JP09、JP10 统一输入限制和字节范围。
+- [x] JP13、JP14 修复点击与参考图的一致性。
+- [x] JP16 单独修复构建依赖补丁。
+- [x] JP18 在浏览器测试使用媒体前验证文件完整性。
+
+### 看似可疑但合理的设计
+
+- `media/HyaWallpaper.ts:39` 的独立着色器分支跳过二维清屏。把两条路径合并会擦掉 Image 刚画出的结果。
+- `media/hyaShader.ts:7` 仅把内嵌的 ShaderLab 工程作为存档的一部分。播放器读取已链接的 WGSL，没有必要在游戏中启动编辑器或重复编译工程描述。
+- `rendering/WallpaperAtlas.ts:72` 借用 HYA 纹理。由 HyaWallpaper 统一释放，避免切换拼块时销毁仍在播放的媒体。
+- 原生纹理和图集有不同的用途。无额外效果时预览直接采样原生纹理，可以保留图集缩小后丢失的细节，见 `game/JigsawGame.ts:222`。
+
+### 验证范围和待确认事项
+
+- `npm run typecheck` 和 `npm test` 覆盖 37 个项目，测试 1658 项通过，1 项跳过，0 项失败。`npm run build` 完成 35 个游戏和平台。后续精简下载 Blob 的复制后，重新执行拼图工作区类型检查、ESLint、专项测试和 `npm run build:target -- game:jigsaw-puzzle`，均通过。
+- Chrome WebGPU 累计 158 项检查通过。原图比例 12 项，玻璃碎裂和融合 44 项，拼图操作 42 项，视频与壁纸 27 项，原生 HYA 17 项，着色器公共样例 11 项，使用本地星系素材另测 5 项。两组着色器用例有重合。静态玻璃在 300 毫秒观察窗内没有多提交图集绘制，移动指针后恢复更新，停下后 180 毫秒内计数再次保持不变。
+- 新增的失败路径检查包括无效 WGSL 编译失败后保留当前拼图、退出时结束挂起的编译等待，以及下载后实际重读 HYA。视频用例先验证 160×90 VP8 可解码，再检查播放、暂停、恢复与资源释放。见仓库根目录 `scripts/verify-gamepad.mjs:1838`、`scripts/verify-gamepad.mjs:1872`、`scripts/verify-gamepad.mjs:1966`、`scripts/verify-gamepad.mjs:1980`、`scripts/verify-gamepad.mjs:2012`。
+- 依赖审计使用项目锁文件，前后结果分别在本地 `artifacts/jigsaw-cr-audit.json` 和 `artifacts/jigsaw-cr-audit-after.json`。候选引擎继续使用原冻结版本。未据此推断线上部署、未发布引擎或任意第三方着色器的安全性。
+
+专项 Node 测试 35 项通过，缺少私有 4K 云层素材的 1 项跳过。Node 内置覆盖率针对所载入的 media 和 save 代码，行覆盖率 81.95%，分支覆盖率 86.79%。此统计不包含 Chrome 内运行的 WebGPU 路径。见本地 `artifacts/jigsaw-cr-focused-final.log`。本轮未对其他游戏做逐行审查，未修改历史截图基准，未测量设备功耗或进程峰值内存。
+
+维护者后续需要确认，当冻结版本同时公开图像特效与 ShaderLab 播放接口时，是否继续保留单 Image 的限制，还是扩展至多 Buffer 和纹理输入。当前限制明示在 `README.md:6`，本轮未将未支持的格式当作缺陷。
+
+---
+
+## 2026-12-13 审查记录
+
 日期：2026-12-13。审查基线：`2e47de14b9c5d09198425bc4d44fa512de7520d7`；配套 Engine：`a4591c2fbaa2f32246f5dd9d6e3c613d6ee595ba`。
 
 范围是刚提交的星拼图、HYA 导入/存档/渲染、离线转换工具及其发布和验证链路。仓库其余游戏只用于架构和变更热点定位。审查阶段保持产品源码、依赖、预算与生成着色器不变；随后按用户授权开始修复，当前进度见下表。旧《大肥鱼》F001–F007 的 **RESOLVED** 状态及历史原文保留，没有据此声称重新复验了其他游戏。原问题描述和原复现数字以审查基线为准。

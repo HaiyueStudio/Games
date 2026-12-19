@@ -6,7 +6,7 @@ import { gameSession } from '../../session/SessionPause';
 import { guardQueuedPointerCapture } from '../../shared/input/pointerCapture';
 import { SingleSlotGameSave, type AutoSaveStatus } from '../../save/SingleSlotGameSave';
 import { isJigsawPreferences, type JigsawPreferences } from '../save/preferences';
-import { captureJigsawSave, isJigsawSaveData, restoreJigsawPuzzle, type JigsawSaveData, type JigsawSavedImage } from '../save/saveState';
+import { captureJigsawSave, restoreJigsawPuzzle, type JigsawSaveData, type JigsawSavedImage } from '../save/saveState';
 import { arrangeGroups, createPuzzle, isGroupPlaced, isPuzzleComplete, placedPieces, pieceCenter, puzzleBounds, rotateGroup, snapGroup, type Group, type Point } from '../rules/model';
 import { JigsawScene, project, unproject, type DeskView } from '../rendering/JigsawScene';
 import { createPieceTextures, loadImage } from '../rendering/images';
@@ -142,6 +142,7 @@ export class JigsawGame {
     this.hudWorld.addRuntimeIntegration(integration); integration.registerAll(this.hudWorld, () => ({ pass: 'shared' }));
   }
   private async restart(source?: string | File, saved?: JigsawSaveData, explicitReset = false): Promise<void> {
+    const mediaFile = source instanceof File && (source.type.startsWith('video/') || source.name.toLowerCase().endsWith('.hya'));
     if (this.busy || this.disposed) return;
     const generation = ++this.generation; this.cancelDrag(); this.hud.closePanel(); this.busy = true; this.hud.setBusy(true); this.hud.showNotice(text(this.language, 'loading'));
     this.importError = null;
@@ -193,13 +194,9 @@ export class JigsawGame {
       this.hud.cut.setValue(puzzle.cutStyle); this.hud.setWallpaper(wallpaper);
       this.hud.setMotion(this.motion);
       this.hud.setBusy(true);
-      this.hud.setImage(image); this.hud.preview.setVisible(false); this.resize(); this.refresh();
-      if (nextHya) {
-        this.hud.preview.setSource(nextHya.texture); this.hud.preview.setUv([0, 0, 1, 1]);
-      } else if (nextAtlas) {
-        const [u0, v0, u1, v1] = nextAtlas.uv(puzzle.pieces.length);
-        this.hud.preview.setSource(nextAtlas.texture); this.hud.preview.setUv([u0, v0, u1 - u0, v1 - v0]);
-      }
+      nextHya?.setPointer(this.pointer, false);
+      this.bindPreview();
+      this.resize(); this.refresh();
       if (explicitReset && this.progressReadFailed) {
         try { await this.saves.clear(); this.progressReadFailed = false; } catch { this.hud.setSaveStatus('error'); }
       }
@@ -215,11 +212,23 @@ export class JigsawGame {
       console.warn('[jigsaw-puzzle import]', error);
       this.importError = error instanceof Error ? error.message : String(error);
       this.hud.showNotice(text(this.language, this.importError.includes('25 MB') ? 'sizeLimit'
-        : source instanceof File && (source.type.startsWith('video/') || source.name.toLowerCase().endsWith('.hya')) ? 'invalidMedia' : 'invalidImage'));
+        : mediaFile ? 'invalidMedia' : 'invalidImage'));
     } finally {
       if (!committed) { nextAtlas?.destroy(); if (nextVideo !== this.video) nextVideo?.destroy(); if (nextHya !== this.hya) nextHya?.destroy(); }
       this.busy = false;
       if (!this.disposed) { this.hud.setBusy(false); this.hud.setRotationEnabled(this.scene?.puzzle.allowRotation ?? false); }
+    }
+  }
+  private bindPreview(): void {
+    // Keep native HYA detail unless the puzzle adds an effect in the atlas.
+    const preview = this.hud.preview;
+    if (this.atlas && this.scene && (!this.hya || isDynamic(this.wallpaper))) {
+      const [u0, v0, u1, v1] = this.atlas.uv(this.scene.puzzle.pieces.length);
+      preview.setSource(this.atlas.texture);
+      preview.setUv([u0, v0, u1 - u0, v1 - v0]);
+    } else {
+      preview.setSource(this.hya?.texture ?? this.image);
+      preview.setUv([0, 0, 1, 1]);
     }
   }
   private setAppearance(language: JigsawLanguage, skin: JigsawSkin): void {
@@ -238,10 +247,12 @@ export class JigsawGame {
     this.preferences.save({ rows: puzzle?.rows ?? this.hud.rows.value ?? 4, cols: puzzle?.cols ?? this.hud.cols.value ?? 5,
       allowRotation: puzzle?.allowRotation ?? this.hud.allowRotation, language: this.language, skin: this.skin });
   }
-  private resize(): void {
+  private resize(onlyIfChanged = false): void {
     if (!this.hud || this.disposed) return;
+    const changed = this.engine.resizeToDisplaySize();
+    if (onlyIfChanged && !changed) return;
     this.cancelDrag();
-    this.engine.resizeToDisplaySize(); this.hud.resize(this.engine.displayWidth, this.engine.displayHeight);
+    this.hud.resize(this.engine.displayWidth, this.engine.displayHeight);
     Object.assign(this.view, this.hud.desk); this.fit();
   }
   private fit(): void {
@@ -264,12 +275,21 @@ export class JigsawGame {
     if (action === 'export') { void this.exportHya(); return; }
     if (action === 'effects') {
       const wallpaper = this.hud.wallpaper();
-      if (this.atlas && (this.hya || this.scene?.puzzle.cutStyle === 'glass' || isDynamic(wallpaper, this.videoData))) { this.wallpaper = wallpaper; this.atlas.update(0, wallpaper, this.pointer, false, this.video?.element, true, this.view, this.fusion.progress, this.hya?.texture); this.saveProgress(); }
+      if (this.atlas && (this.hya || this.scene?.puzzle.cutStyle === 'glass' || isDynamic(wallpaper, this.videoData))) {
+        this.wallpaper = wallpaper;
+        this.atlas.update(0, wallpaper, this.pointer, false, this.video?.element, true, this.view, this.fusion.progress, this.hya?.texture, this.hya?.revision);
+        this.bindPreview(); this.saveProgress();
+      }
       else if (this.scene && this.savedImage) { const saved = captureJigsawSave(this.scene.puzzle, this.seed, this.savedImage, wallpaper, this.videoData, this.fusion.phase === 'whole', this.hyaData); void this.restart(this.savedImage.dataUrl, saved); }
       return;
     }
     if (action === 'restart') { void this.restart(undefined, undefined, true); return; }
-    if (action === 'preview') { this.cancelDrag(); this.hud.togglePreview(); return; }
+    if (action === 'preview') {
+      this.cancelDrag();
+      // Host transforms can change the displayed aspect without a ResizeObserver event.
+      this.resize(true);
+      this.hud.setPreviewVisible(!this.hud.preview.visible); return;
+    }
     if (action === 'fit') { this.cancelDrag(); this.fit(); return; }
     if (action === 'minus' || action === 'plus') { this.zoom(action === 'plus' ? 1.25 : .8); return; }
     if (!this.scene) return;
@@ -307,7 +327,7 @@ export class JigsawGame {
     try {
       const bytes = await this.hyaImports.export(captureJigsawSave(this.scene.puzzle, this.seed, this.savedImage, this.wallpaper, this.videoData, this.fusion.phase === 'whole', this.hyaData), this.lifetime.signal);
       if (this.disposed) return;
-      const url = URL.createObjectURL(new Blob([bytes.slice().buffer], { type: 'application/octet-stream' }));
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
       const link = document.createElement('a'); link.href = url; link.download = `${text(this.language, 'title')}.hya`; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000); this.hud.showNotice(text(this.language, 'exported'));
     } catch (error) { if (this.disposed || error instanceof DOMException && error.name === 'AbortError') return; console.warn('[jigsaw-puzzle export]', error); this.hud.showNotice(text(this.language, 'exportFailed')); }
@@ -321,6 +341,12 @@ export class JigsawGame {
   private point(e: MouseEvent): Point {
     const r = this.canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) * this.engine.displayWidth / r.width, y: (e.clientY - r.top) * this.engine.displayHeight / r.height };
   }
+  private updatePointer(point: Point, down: boolean): void {
+    const { x, y, width, height } = this.view;
+    if (point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height)
+      this.pointer = { x: (point.x - x) / width, y: (point.y - y) / height };
+    this.hya?.setPointer(this.pointer, down);
+  }
   private bindInput(): void {
     const options = { signal: this.lifetime.signal };
     this.canvas.addEventListener('pointerdown', () => { if (!this.busy && !gameSession.paused && !document.hidden) { this.audio.unlock(); this.hya?.unlock(); } }, { ...options, capture: true });
@@ -333,6 +359,7 @@ export class JigsawGame {
       if (this.busy || gameSession.paused || this.drag || e.button !== 0 || !this.scene) return;
       const point = this.point(e);
       if (this.hud.blocks(point.x, point.y)) return;
+      this.updatePointer(point, true);
       const local = unproject(point, this.view), group = this.scene.pick(local);
       this.selected = group;
       if (group) { group.order = Math.max(...this.scene.puzzle.groups.map(g => g.order)) + 1; this.audio.emit('piece-click'); }
@@ -340,22 +367,24 @@ export class JigsawGame {
       this.canvas.setPointerCapture(e.pointerId); this.refresh();
     }, options);
     this.canvas.addEventListener('pointermove', e => {
-      const pointer = this.point(e);
-      if (pointer.x >= this.view.x && pointer.x <= this.view.x + this.view.width && pointer.y >= this.view.y && pointer.y <= this.view.y + this.view.height)
-        this.pointer = { x: (pointer.x - this.view.x) / this.view.width, y: (pointer.y - this.view.y) / this.view.height };
-      const drag = this.drag; if (!drag || drag.id !== e.pointerId || gameSession.paused) return;
-      const point = this.point(e), local = unproject(point, this.view);
+      const drag = this.drag;
+      if (drag && drag.id !== e.pointerId) return;
+      const point = this.point(e);
+      this.updatePointer(point, !!drag);
+      if (!drag || gameSession.paused) return;
+      const local = unproject(point, this.view);
       if (drag.group) { drag.group.x = local.x - drag.offset.x; drag.group.y = local.y - drag.offset.y; }
       else { this.view.center.x -= (point.x - drag.last.x) / this.view.scale; this.view.center.y -= (point.y - drag.last.y) / this.view.scale; }
       drag.last = point;
     }, options);
     this.canvas.addEventListener('pointerup', e => {
       if (!this.drag || this.drag.id !== e.pointerId) return;
+      this.updatePointer(this.point(e), false);
       if (this.drag.group) { this.snap(); this.scene!.puzzle.moves++; }
       this.drag = null; if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId); this.refresh();
       this.saveProgress();
     }, options);
-    this.canvas.addEventListener('pointercancel', () => this.cancelDrag(), options);
+    this.canvas.addEventListener('pointercancel', e => { if (this.drag?.id === e.pointerId) this.cancelDrag(); }, options);
     window.addEventListener('blur', () => this.cancelDrag(), options);
     this.canvas.addEventListener('wheel', e => { const p = this.point(e); if (!this.busy && !this.drag && !gameSession.paused && !this.hud.blocks(p.x, p.y)) { e.preventDefault(); this.zoom(Math.exp(-e.deltaY * .0015), p); } }, { ...options, passive: false });
     window.addEventListener('keydown', e => {
@@ -368,6 +397,7 @@ export class JigsawGame {
   }
   private cancelDrag(): void {
     const drag = this.drag; if (!drag) return;
+    this.hya?.setPointer(this.pointer, false);
     if (drag.group) Object.assign(drag.group, drag.before); else this.view.center = drag.before;
     this.drag = null; if (this.canvas.hasPointerCapture(drag.id)) this.canvas.releasePointerCapture(drag.id);
   }

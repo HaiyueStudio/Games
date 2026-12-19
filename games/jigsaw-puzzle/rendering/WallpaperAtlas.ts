@@ -130,14 +130,18 @@ export class WallpaperAtlas {
       const pane = this.puzzle.groups.length === 1 ? this.puzzle.groups[0]! : { x: 0, y: 0, angle: 0 };
       const paneIndex = 92 + (this.puzzle.pieces.length + 1) * 4, paneAngle = pane.angle * Math.PI / 2;
       [pane.x, pane.y, Math.cos(paneAngle), Math.sin(paneAngle)].forEach((value, i) => set(paneIndex + i, value));
-      set(88, this.puzzle.impact?.x ?? 0); set(89, this.puzzle.impact?.y ?? 0); this.values[90] = fusion;
+      set(88, this.puzzle.impact?.x ?? 0); set(89, this.puzzle.impact?.y ?? 0); set(90, fusion);
       const width = this.engine.displayWidth, height = this.engine.displayHeight, scale = Math.max(width / this.deskImage.width, height / this.deskImage.height);
       [view ? view.x + view.width / 2 : width / 2, view ? view.y + view.height / 2 : height / 2, view?.scale ?? 1, 1,
         view?.center.x ?? 0, view?.center.y ?? 0, width, height, this.deskImage.width * scale, this.deskImage.height * scale, this.puzzle.pieces.length, 0].forEach((value, i) => set(76 + i, value));
     }
     const sourceChanged = sourceRevision !== undefined && sourceRevision !== this.sourceRevision;
-    const sourceOnly = !!animation && settings.effect === 'none' && !settings.parallax && !settings.particles;
-    if (!force && !geometryChanged && !sourceChanged && (!playing || this.time - this.lastFrame < 1 / 30 || sourceOnly && sourceRevision !== undefined)) return;
+    // Glass glints use pointer.x even without parallax. A still photo has no independent clock.
+    const pointerChanged = (settings.parallax || this.puzzle.cutStyle === 'glass') && Math.fround(pointer.x) !== this.values[4]
+      || settings.parallax && Math.fround(pointer.y) !== this.values[5];
+    const timed = !!video || (!!animation && sourceRevision === undefined) || settings.effect !== 'none' || settings.particles;
+    const tick = playing && (timed || pointerChanged) && this.time - this.lastFrame >= 1 / 30;
+    if (!force && !geometryChanged && !sourceChanged && !tick) return;
     this.sourceRevision = sourceRevision ?? -1;
     this.lastFrame = this.time;
     const device = this.engine.device;

@@ -23,7 +23,7 @@ export function runHyaImportTask(input: unknown): HyaImportResponse {
     }
     if (request.operation !== 'export' || !isJigsawSaveData(request.saved)) throw new Error('拼图 HYA 内容无效');
     const bytes = encodeJigsawHya(request.saved);
-    return { ...base, ok: true, result: { kind: 'exported', bytes: bytes.slice().buffer } };
+    return { ...base, ok: true, result: { kind: 'exported', bytes: bytes.buffer } };
   } catch (error) {
     return { ...base, ok: false, error: (error instanceof Error ? error.message : String(error)).slice(0, 400) };
   }

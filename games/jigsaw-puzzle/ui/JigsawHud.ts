@@ -27,7 +27,8 @@ export class JigsawHud extends GameHud {
   readonly languageSelect: GuiSelect<JigsawLanguage>;
   readonly skinSelect: GuiSelect<JigsawSkin>;
   readonly stats: GuiLabel;
-  readonly preview = new GuiImage({ id: 'reference-image', visible: false, disabled: true });
+  private readonly previewShade = new GuiElement({ id: 'reference-shade', visible: false, disabled: true, style: { backgroundColor: '#10151dcc' } });
+  readonly preview = new GuiImage({ id: 'reference-image', visible: false, disabled: true, fit: 'contain' });
   readonly buttons = new Map<string, GuiButton>();
   readonly desk: GuiRect = { x: 12, y: 84, width: 1000, height: 600 };
   panel: Panel = null;
@@ -48,7 +49,6 @@ export class JigsawHud extends GameHud {
   private readonly card: GuiElement;
   private readonly panelTitle: GuiLabel;
   private readonly notice: GuiLabel;
-  private imageAspect = 1.5;
   private busy = false;
   private rotationEnabled = false;
   private noticeTime = 0;
@@ -68,7 +68,7 @@ export class JigsawHud extends GameHud {
     this.makeButton('menu', '', () => this.openPanel('menu')).iconOnly = true;
     this.makeButton('settings', '', () => this.openPanel('settings')).iconOnly = true;
     for (const [id, key] of [['left', '↶'], ['right', '↷'], ['scatter', 'scatter'], ['preview', 'preview'], ['minus', '−'], ['fit', 'fit'], ['plus', '+']] as const) this.makeButton(id, key, () => options.action(id));
-    this.add(this.preview);
+    this.add(this.previewShade); this.add(this.preview);
     this.backdrop = this.add(new GuiElement({ id: 'modal-backdrop', visible: false, onClick: () => this.closePanel() }));
     this.card = this.add(new GuiElement({ id: 'modal-card', visible: false }));
     this.panelTitle = this.makeLabel('panel-title', '', 21);
@@ -175,7 +175,7 @@ export class JigsawHud extends GameHud {
     this.fill.setVisible(this.fraction > 0); this.root.root.markDirty();
   }
   openPanel(panel: Exclude<Panel, null>): void {
-    if (this.busy) return; this.options.panelOpened(); this.preview.setVisible(false);
+    if (this.busy) return; this.options.panelOpened(); this.setPreviewVisible(false);
     this.panel = this.panel === panel ? null : panel; this.updatePanelVisibility(); this.resize(this.viewport.width, this.viewport.height);
   }
   closePanel(): void { this.panel = null; this.updatePanelVisibility(); }
@@ -204,7 +204,9 @@ export class JigsawHud extends GameHud {
     const gap = narrow ? 4 : 8; let x = (width - widths.reduce((a, b) => a + b, 0) - gap * 6) / 2;
     keys.forEach((key, index) => { this.rect(this.buttons.get(key)!, x, height - footer + 10, widths[index]!, footer - 20); x += widths[index]! + gap; });
     Object.assign(this.desk, { x: margin, y: header + 8, width: width - margin * 2, height: Math.max(24, height - header - footer - 16) });
-    const pw = Math.min(580, this.desk.width * .9, this.desk.height * .9 * this.imageAspect), ph = pw / this.imageAspect;
+    this.rect(this.previewShade, 0, header, width, height - header - footer);
+    // GuiImage fits the actual source (including an atlas UV region) inside this box.
+    const pw = Math.min(580, this.desk.width * .9), ph = this.desk.height * .9;
     this.rect(this.preview, (width - pw) / 2, this.desk.y + (this.desk.height - ph) / 2, pw, ph);
     const cw = Math.min(420, width - 24), ch = this.panel === 'settings' ? Math.min(270, height - 20) : Math.min(330, height - 20), left = (width - cw) / 2, top = (height - ch) / 2;
     this.rect(this.backdrop, 0, 0, width, height); this.rect(this.card, left, top, cw, ch);
@@ -230,7 +232,6 @@ export class JigsawHud extends GameHud {
     this.notice.setFontSize(width < 380 ? 11 : 13);
     this.root.root.markDirty();
   }
-  setImage(image: HTMLCanvasElement): void { this.preview.setSource(image); this.imageAspect = image.width / image.height; }
   showNotice(message: string): void { this.notice.setText(message); this.notice.setVisible(true); this.noticeTime = 4; }
   update(delta: number): void { if (this.noticeTime > 0) { this.noticeTime -= Math.max(0, delta); if (this.noticeTime <= 0) this.notice.setVisible(false); } }
   setSaveStatus(status: AutoSaveStatus): void { if (status === 'error') this.showNotice(text(this.language, 'saveFailed')); }
@@ -239,7 +240,7 @@ export class JigsawHud extends GameHud {
     this.setRotationEnabled(this.rotationEnabled);
   }
   setRotationEnabled(enabled: boolean): void { this.rotationEnabled = enabled; for (const key of ['left', 'right']) this.buttons.get(key)!.setDisabled(this.busy || !enabled); }
-  togglePreview(): void { this.preview.setVisible(!this.preview.visible); }
+  setPreviewVisible(visible: boolean): void { this.previewShade.setVisible(visible); this.preview.setVisible(visible); }
   blocks(x: number, y: number): boolean { return !!this.panel || this.preview.visible || y < this.desk.y || y > this.desk.y + this.desk.height; }
   override snapshot() {
     const snapshot = super.snapshot(); return { ...snapshot, panel: this.panel, language: this.language, skin: this.skin,

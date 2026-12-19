@@ -4,6 +4,10 @@ import { Particle2DRenderSystem, Particle2DSystem } from '@haiyue/engine/systems
 import type { ParsedAnimation } from '@haiyue/animation-spec';
 import { Animation2DComponent, Animation2DRenderSystem, Animation2DSystem, Animation2DExtensionRegistry, AnimationAudioResources, HyaImageEffectsSystem } from '@haiyue/extensions/animation';
 import { planHyaRendering } from './hyaAdmission';
+import { puzzleShader, SHADER_EFFECT } from './hyaShader';
+import { PuzzleShaderPass } from './PuzzleShaderPass';
+
+const LOAD_TIMEOUT_MS = 15000;
 
 /** One Engine-owned offscreen scene shared by every puzzle piece; no per-frame GPU readback. */
 export class HyaWallpaper {
@@ -12,6 +16,7 @@ export class HyaWallpaper {
   private readonly animation: Animation2DComponent;
   private readonly audio = new AnimationAudioResources();
   private readonly effects: HyaImageEffectsSystem[] = [];
+  private readonly shader?: PuzzleShaderPass;
   private playing = false;
   private elapsed = 0;
   private pending = 0;
@@ -22,14 +27,22 @@ export class HyaWallpaper {
   get texture(): GPUTexture { return this.target.colorTexture; }
   get revision(): number { return this.frames; }
   private constructor(engine: HaiyueEngine, document: ParsedAnimation) {
+    const shader = puzzleShader(document);
     const { width, height, staticContent } = planHyaRendering(document, engine.device.limits.maxTextureDimension2D);
     // Native 2D and imported effects operate on encoded color. Encode exactly once at presentation.
     this.target = new RttEngine(engine, width, height, { r: 0, g: 0, b: 0, a: 1 }, 'Jigsaw HYA', undefined, 'rgba8unorm');
     const camera = new Entity('HYA wallpaper camera').addComponent(new Camera2D({ width, height, designWidth: document.canvas.width, designHeight: document.canvas.height, viewportMode: 'fit' }));
     this.scene = new Scene(this.target, { camera: { type: '2d', entity: camera }, render3D: false, render2D: false, gui: false, pipelineLabel: 'Jigsaw HYA render' });
     const extensions = new Animation2DExtensionRegistry(); HyaImageEffectsSystem.register(extensions);
+    if (shader) {
+      const pass = this.shader = new PuzzleShaderPass(engine.device, this.texture, shader);
+      extensions.register({ id: SHADER_EFFECT, create: () => ({ apply: time => pass.apply(time) }) });
+    }
     this.animation = new Animation2DComponent(document, { autoplay: false, loop: true, runtimeExtensions: extensions });
     this.scene.addSystem(new Animation2DSystem({ priority: -10, audioResources: this.audio, ...(engine.assetManager ? { assetManager: engine.assetManager } : {}) }), false);
+    this.scene.add(new Entity('HYA source').addComponent(new Transform2D()).addComponent(this.animation));
+    // An independent Image pass owns the whole target. A 2D clear would erase it.
+    if (shader) return;
     this.scene.addSystem(new Particle2DSystem({ priority: -9 }), false);
     this.scene.addSystem(new Animation2DRenderSystem(this.target, camera, { loadOp: 'clear' }));
     this.scene.addSystem(new Particle2DRenderSystem(this.target, camera, { loadOp: 'load', priority: 10 }));
@@ -38,28 +51,35 @@ export class HyaWallpaper {
       const effect = new HyaImageEffectsSystem(this.target, this.animation, { stage, staticInput, target: () => this.texture, ...(engine.assetManager ? { assetManager: engine.assetManager } : {}) });
       this.effects.push(effect); this.scene.addSystem(effect);
     }
-    this.scene.add(new Entity('HYA source').addComponent(new Transform2D()).addComponent(this.animation));
   }
   static async load(engine: HaiyueEngine, document: ParsedAnimation, signal: AbortSignal): Promise<HyaWallpaper> {
     if (signal.aborted) throw new DOMException('HYA 加载已取消', 'AbortError');
     const owner = new HyaWallpaper(engine, document);
-    const cancel = () => owner.destroy(); signal.addEventListener('abort', cancel, { once: true });
+    const until = performance.now() + LOAD_TIMEOUT_MS;
+    let cancel!: () => void, timer!: ReturnType<typeof setTimeout>;
+    const interrupted = new Promise<never>((_, reject) => {
+      cancel = () => reject(new DOMException('HYA 加载已取消', 'AbortError'));
+      signal.addEventListener('abort', cancel, { once: true });
+      timer = setTimeout(() => reject(new Error('HYA 读取超时')), LOAD_TIMEOUT_MS);
+    });
     try {
-      await Promise.all(owner.effects.map(effect => effect.ready));
+      const ready = Promise.all([owner.shader?.ready, ...owner.effects.map(effect => effect.ready)]);
+      await Promise.race([ready, interrupted]);
+      signal.throwIfAborted();
       owner.animation.seek(0);
-      const until = performance.now() + 15000;
-      do {
-        if (signal.aborted) throw new Error('HYA 加载已取消');
+      for (;;) {
+        signal.throwIfAborted();
+        if (performance.now() > until) throw new Error('HYA 读取超时');
         owner.scene.update(0, 0);
         const stats = owner.animation.runtimeStats;
         if (stats.failedResourceCount || stats.unsupportedComponentCount) throw new Error('HYA 资源无法读取');
         if (!stats.pendingResourceCount) { for (const effect of owner.effects) effect.invalidate(); owner.scene.update(0, 0); owner.frames++; return owner; }
-        if (performance.now() > until) throw new Error('HYA 读取超时');
         await new Promise(resolve => setTimeout(resolve, 16));
-      } while (true);
+      }
     } catch (error) { owner.destroy(); throw error; }
-    finally { signal.removeEventListener('abort', cancel); }
+    finally { clearTimeout(timer); signal.removeEventListener('abort', cancel); }
   }
+  setPointer(point: { x: number; y: number }, down: boolean): void { this.shader?.pointer(point, down); }
   update(delta: number, playing: boolean): void {
     const now = performance.now();
     this.setPlaying(playing);
@@ -93,10 +113,11 @@ export class HyaWallpaper {
       for (let y = 0; y < height; y++) pixels.set(source.subarray(y * pitch, y * pitch + width * 4), y * width * 4);
       const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height; canvas.getContext('2d')!.putImageData(new ImageData(pixels, width, height), 0, 0);
       if (!maxDimension || Math.max(width, height) <= maxDimension) return canvas;
-      const ratio = maxDimension / Math.max(width, height), poster = document.createElement('canvas'); poster.width = Math.round(width * ratio); poster.height = Math.round(height * ratio);
+      const ratio = maxDimension / Math.max(width, height), poster = document.createElement('canvas');
+      poster.width = Math.max(1, Math.round(width * ratio)); poster.height = Math.max(1, Math.round(height * ratio));
       const context = poster.getContext('2d')!; context.imageSmoothingQuality = 'high'; context.drawImage(canvas, 0, 0, poster.width, poster.height); return poster;
     } finally { buffer.destroy(); }
   }
   snapshot() { return { disposed: this.disposed, frames: this.frames, width: this.texture.width, height: this.texture.height, time: this.animation.currentTime, ...this.animation.runtimeStats, effects: this.effects.map(effect => effect.stats), audio: this.audio.stats }; }
-  destroy(): void { if (this.disposed) return; this.disposed = true; this.scene.destroy(); this.audio.dispose(); this.target.destroy(); }
+  destroy(): void { if (this.disposed) return; this.disposed = true; this.scene.destroy(); this.shader?.destroy(); this.audio.dispose(); this.target.destroy(); }
 }

@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { readFileSync, existsSync } from 'node:fs';
-import { encodeAnimationBinary, parseAnimation, HYA_IMAGE_EFFECTS_EXTENSION_ID as ID } from '@haiyue/animation-spec';
+import { shaderFixture } from './fixtures/jigsaw/shader-hya.mjs';
+import { AnimationExtensionRegistry, encodeAnimationBinary, parseAnimation, HYA_IMAGE_EFFECTS_EXTENSION_ID as ID } from '@haiyue/animation-spec';
 registerHooks({ resolve(specifier, context, next) { return next(/^\.{1,2}\//.test(specifier) && !/\.[a-z0-9]+$/i.test(specifier) ? `${specifier}.ts` : specifier, context); } });
 const { planHyaRendering, hasStaticHyaContent, HYA_INTERMEDIATE_BYTE_LIMIT, HYA_BLUR_SAMPLE_LIMIT } = await import('../jigsaw-puzzle/media/hyaAdmission.ts');
 const { HyaImportClient } = await import('../jigsaw-puzzle/media/HyaImportClient.ts');
 const { HyaWallpaper } = await import('../jigsaw-puzzle/media/HyaWallpaper.ts');
 const { runHyaImportTask, hyaImportTransfers } = await import('../jigsaw-puzzle/media/hyaImportTask.ts');
+const { decodePuzzleHya, JIGSAW_HYA_EXTENSION } = await import('../jigsaw-puzzle/save/hya.ts');
 const { createPuzzle } = await import('../jigsaw-puzzle/rules/model.ts');
 const { captureJigsawSave } = await import('../jigsaw-puzzle/save/saveState.ts');
 const { encodePng } = await import('../../scripts/wallpaper-engine/formats.mjs');
@@ -50,11 +52,66 @@ test('worker import retains the single parsed native document and exact source; 
   assert.equal(imported.ok, true); assert.equal(imported.result.kind, 'animation'); assert.equal(imported.result.document.source, 'binary');
   assert.deepEqual(Buffer.from(imported.result.animation.dataUrl.split(',')[1], 'base64'), Buffer.from(source));
   assert.deepEqual(hyaImportTransfers(imported), [imported.result.document.backingBuffer]);
+  assert.equal(imported.result.document.backingBuffer, source.buffer, 'worker must reuse its transferred buffer');
   const data = saved(); data.animation = imported.result.animation;
   const exported = runHyaImportTask(request('export', { saved: data })); assert.equal(exported.ok, true);
   const restored = runHyaImportTask(request('import', { bytes: exported.result.bytes }));
   assert.equal(restored.ok, true); assert.equal(restored.result.kind, 'puzzle'); assert.deepEqual(restored.result.saved, data); assert.equal(restored.result.document.canvas.width, 4096);
   const direct = runHyaImportTask(request('restore', { animation: data.animation })); assert.equal(direct.ok, true); assert.equal(direct.result.document.canvas.height, 2304);
+});
+test('a subview never imports or transfers bytes outside the supplied HYA', () => {
+  const source = bytes(fixture()), padded = new Uint8Array(source.length + 8);
+  padded.set(source, 4);
+  const decoded = decodePuzzleHya(padded.subarray(4, -4));
+  assert.equal(decoded.document.backingBuffer.byteLength, source.length);
+  assert.deepEqual(new Uint8Array(decoded.document.backingBuffer), source);
+});
+test('outer puzzle save and native documents share parser limits', () => {
+  const extensions = new AnimationExtensionRegistry();
+  extensions.register({ id: JIGSAW_HYA_EXTENSION });
+  const doc = { ...fixture(), extensionsUsed: [JIGSAW_HYA_EXTENSION], extensionsRequired: [JIGSAW_HYA_EXTENSION],
+    extensions: { [JIGSAW_HYA_EXTENSION]: saved() }, nodes: Array.from({ length: 257 }, (_, i) => ({ id: 'node' + i })) };
+  const result = runHyaImportTask(request('import', { bytes: encodeAnimationBinary(doc, { extensions }) }));
+  assert.equal(result.ok, false);
+  assert.match(result.error, /node/i);
+});
+test('ShaderLab Image survives worker import, save restore and puzzle export with exact project bytes', () => {
+  const bytes = shaderFixture(), imported = runHyaImportTask(request('import', { bytes }));
+  assert.equal(imported.ok, true, imported.error);
+  const { document, animation } = imported.result;
+  assert.equal(hasStaticHyaContent(document), false);
+  assert.deepEqual(Buffer.from(animation.dataUrl.split(',')[1], 'base64'), Buffer.from(bytes));
+  const restored = runHyaImportTask(request('restore', { animation }));
+  assert.equal(restored.ok, true, restored.error);
+  assert.deepEqual(restored.result.document.nodes, document.nodes);
+  const exported = runHyaImportTask(request('export', { saved: { ...saved(), animation } }));
+  assert.equal(exported.ok, true, exported.error);
+  const reopened = runHyaImportTask(request('import', { bytes: exported.result.bytes }));
+  assert.equal(reopened.ok, true, reopened.error);
+  assert.deepEqual(reopened.result.saved.animation, animation);
+  assert.deepEqual(reopened.result.document.resources, document.resources);
+});
+test('ShaderLab admission rejects invalid ABI, bindings, placement, parameters and unrelated binaries', () => {
+  for (const change of [
+    c => c.abi = 'unknown', c => c.passes[0].channels[0] = { kind: 'buffer', pass: 'buffer-a' },
+    c => c.size[0] = 4096, c => c.position[0] = 12, c => c.parameters[0].slot = 8,
+    c => c.parameters[0].value = 999, c => c.parameters[0].initial = 'invalid', c => delete c.parameters[0].min,
+    c => c.parameters[0].step = 0, c => c.presets = [null], c => c.presets = [{ name: 'bad', values: { 7: .1 } }],
+    c => c.presets = [{ name: 'bad', values: { 0: -1 } }], c => c.presets = Array(2).fill({ name: 'a', values: {} }),
+    c => c.passes[0].wgsl = '', (c, d) => d.resources[0].id = 'other',
+  ]) {
+    const response = runHyaImportTask(request('import', { bytes: shaderFixture(change) }));
+    assert.equal(response.ok, false, String(change));
+  }
+});
+test('ShaderLab accepts typed preset values and boundary values', () => {
+  const bytes = shaderFixture(c => {
+    c.parameters.push({ name: 'enabled', slot: 1, kind: 'bool', value: true, initial: false },
+      { name: 'tint', slot: 7, kind: 'color', value: '#ff23a0', initial: '#000000' });
+    c.presets = [{ name: 'night', values: { 0: 0, 1: false, 7: '#FACADE' } }, { name: 'day', values: { 0: 1 } }];
+  });
+  const result = runHyaImportTask(request('import', { bytes }));
+  assert.equal(result.ok, true, result.error);
 });
 test('worker rejects malformed or excessive payloads before decoding and bounds error text', () => {
   assert.throws(() => runHyaImportTask({ version: 2, id: 1, operation: 'import' }), /协议/);
