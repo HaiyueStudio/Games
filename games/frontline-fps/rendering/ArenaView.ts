@@ -1,15 +1,18 @@
 import { Camera3D, CartesianTransform3D, DirectionalLight, Entity, EnvironmentLight, Mesh3D, PbrMaterial, createBox3D, createSphere3D, type Scene } from '@haiyue/engine';
 import { Transform3D } from '@haiyue/engine/components';
 import { createCylinder3D } from '@haiyue/engine/geometry';
-import { loadGltfModel, disposeGltfModel, applyGltfAnimationClip, type LoadedGltfModel } from '@haiyue/extensions/gltf';
+import { loadGltfModel, disposeGltfModel, type LoadedGltfModel } from '@haiyue/extensions/gltf';
 import { GameEngine } from '../../session/GameEngine';
 import { eye, WEAPONS, type Fighter, type Match, type WeaponId } from '../rules/model';
 import type { ArenaMap } from '../maps/maps';
 import { stoneSurface } from './surfaces';
 import { instantiateModel } from './modelInstances';
-import { vec3 } from 'wgpu-matrix';
+import { mat4, vec3 } from 'wgpu-matrix';
 import { SwarmView } from './SwarmView';
 import { CHARACTER_IDS, FIGHTER_CHARACTERS } from './characters';
+import { CharacterPose } from './CharacterPose';
+import { FirstPersonArms } from './FirstPersonArms';
+import { StairCamera } from './StairCamera';
 import { buildOutpostScenery } from './OutpostScenery';
 import { UtilityEffects } from './UtilityEffects';
 import { MAX_GRENADES } from '../rules/utilities';
@@ -24,10 +27,11 @@ export class ArenaView {
   readonly scene:Scene;
   readonly cameraTransform=new CartesianTransform3D();
   readonly camera=new Camera3D({fov:Math.PI/2.6,near:.035,far:180});
+  private stairCamera = new StairCamera();
   private mapRoot=new Entity('Arena map');
-  private actors:{body:Part;pose:Part;character:LoadedGltfModel;animation:string;sample:number;gun:Part;model:Entity|null;flash:Part;weapon:WeaponId}[]=[];
+  private actors:{body:Part;pose:Part;frame:Part;grip:CharacterPose;character:LoadedGltfModel;animation:string;gun:Part;model:Entity|null;flash:Part;weapon:WeaponId}[]=[];
   private gunRig:Part;
-  private supportRig:Part;
+  private viewArms=new Map<number,FirstPersonArms>();private activeViewId=0;
   private guns=new Map<WeaponId,Entity>();
   private flash:Part;
   private swarm:SwarmView;private sun:DirectionalLight;
@@ -53,17 +57,6 @@ export class ArenaView {
     this.scene.add(new Entity('Sky fill').addComponent(new EnvironmentLight({intensity:.95,diffuseColor:[.5,.59,.68],specularColor:[.7,.77,.83]})));
     this.scene.add(this.mapRoot);
     this.gunRig=this.group('First person weapon',camera);
-    const sleeveGeometry=createCylinder3D({radiusTop:.04,radiusBottom:.065,height:1,radialSegments:16});
-    const sleeve=(name:string,parent:Entity,elbow:[number,number,number],hand:[number,number,number])=>{
-      const delta=vec3.subtract(hand,elbow),y=vec3.normalize(delta),x=vec3.normalize(vec3.cross(y,[0,0,1])),z=vec3.cross(x,y),mid=vec3.mulScalar(vec3.add(elbow,hand),.5);
-      const matrix=new Float32Array([x[0]!,x[1]!,x[2]!,0,delta[0]!,delta[1]!,delta[2]!,0,z[0]!,z[1]!,z[2]!,0,mid[0]!,mid[1]!,mid[2]!,1]);
-      parent.addChild(new Entity(name).addComponent(new Transform3D().setMatrix(matrix)).addComponent(new Mesh3D(sleeveGeometry,this.material('#344c54'))));
-    };
-    this.sphere('Gloved right hand',this.gunRig.entity,[.015,-.10,-.04],[.08,.095,.12],'#293b42');
-    sleeve('Right sleeve',this.gunRig.entity,[.10,-.35,.30],[.015,-.10,-.04]);
-    this.supportRig=this.group('Support arm rig',this.gunRig.entity);
-    this.sphere('Gloved support hand',this.supportRig.entity,[-.02,-.035,-.26],[.09,.075,.13],'#293b42');
-    sleeve('Support sleeve',this.supportRig.entity,[-.19,-.32,.14],[-.02,-.035,-.26]);
     this.flash=this.effects.createFlash(this.gunRig.entity);
     for(let i=0;i<48;i++){const tracer=this.box('Shot tracer',undefined,[0,-100,0],[.006,.006,1],'#ffb84b',true);tracer.entity.getComponent(Mesh3D)!.material=this.effects.tracerMaterial;this.traces.push(tracer);}
     for(let i=0;i<MAX_GRENADES;i++)this.grenades.push(this.sphere('HE grenade',undefined,[0,-100,0],[.18,.22,.18],'#57775c'));
@@ -104,6 +97,7 @@ export class ArenaView {
     }
   }
   setMap(map:ArenaMap):void {
+    this.stairCamera.setMap(map);
     this.effects.reset();this.utilities.reset();this.swarm.reset();this.tracerOrigins.clear();this.renderedTraces=[];
     this.mapRoot.destroy();this.mapRoot=new Entity('Arena map');this.scene.add(this.mapRoot);
     const ice=map.id==='ice-arena';this.engine.clearColor=ice?{r:.28,g:.43,b:.57,a:1}:{r:.52,g:.65,b:.74,a:1};
@@ -171,21 +165,23 @@ export class ArenaView {
     }
   }
   setFighters(fighters:Fighter[]):void {
+    this.stairCamera.reset();
     for(const actor of this.actors){actor.character.root.parent?.removeChild(actor.character.root);actor.body.entity.destroy();}this.actors=[];
     for(const p of fighters){
       const body=this.group(p.name),pose=this.group('Animated hips',body.entity),character=this.characters[p.id]!;
       const frame=this.group(`CS HD ${FIGHTER_CHARACTERS[p.id]}`,pose.entity);frame.transform.setPosition(0,-.82,0);frame.entity.addChild(character.root);
       this.box('Team patch',pose.entity,[.15,.48,-.14],[.08,.08,.025],p.team===0?'#74bdff':'#ff8c7b',true);
-      const gun=this.group('World weapon',pose.entity);gun.transform.setPosition(.13,.44,-.32).setScale(.85,.85,.85);
+      const gun=this.group('World weapon',pose.entity);
       const template=this.models[p.weapon==='rifle'?0:p.weapon==='pistol'?1:2],model=template?instantiateModel(template.root):null;if(model)gun.entity.addChild(model);
-      const flash=this.effects.createFlash(gun.entity);this.actors.push({body,pose,character,animation:'',sample:-1,gun,model,flash,weapon:p.weapon});
+      const flash=this.effects.createFlash(gun.entity);this.actors.push({body,pose,frame,grip:new CharacterPose(character),character,animation:'',gun,model,flash,weapon:p.weapon});
     }
   }
-  sync(m:Match,viewId:number):void {
+  sync(m:Match,viewId:number,dt=0):void {
     const player=m.fighters[viewId]??m.fighters[0]!,from=eye(player),kick=sniperRecoil(player.alive&&player.weapon==='sniper'?WEAPONS.sniper.interval-player.cooldown:-1);
     const recoil=kick.pitch||(player.alive&&player.weapon!=='sniper'&&player.muzzle>0?.008:0);
     const shake=explosionShake(m.blasts,from,m.time);
-    this.cameraTransform.setPosition(from.x,from.y+(player.alive?0:.8)+shake.height,from.z).setRotation(player.pitch+recoil+shake.pitch,player.yaw+shake.yaw,shake.roll);
+    const stairOffset = this.stairCamera.update(m.map,player,dt);
+    this.cameraTransform.setPosition(from.x,from.y+(player.alive?0:.8)+stairOffset+shake.height,from.z).setRotation(player.pitch+recoil+shake.pitch,player.yaw+shake.yaw,shake.roll);
     this.camera.fov=player.aiming?(player.weapon==='sniper'?.4:.83):Math.PI/2.6;
     for(const p of m.fighters){
       const a=this.actors[p.id];if(!a)continue;
@@ -196,17 +192,20 @@ export class ArenaView {
       a.body.entity.disabled=p.id===viewId;
       a.body.transform.setPosition(p.pos.x,p.alive?p.pos.y:Math.max(floor,p.pos.y+p.vy*death.age-9*death.age**2),p.pos.z).setRotation(0,p.yaw,0);
       a.pose.transform.setPosition(0,death.hip,0).setRotation(death.pitch,0,death.roll);
-      const animation=!p.alive?'Idle':p.crouch?(p.moving?'CrouchWalk':'Crouch'):p.moving?'Walk':'Idle',sample=p.alive&&p.moving?Math.floor(m.time*30)/30:0;
-      if(a.animation!==animation||a.sample!==sample){applyGltfAnimationClip(a.character.animationClips.find(c=>c.name===animation)!,sample);a.animation=animation;a.sample=sample;}
-      a.gun.transform.setPosition(.13,.44-(p.alive&&p.crouch?.49:0),-.32).setRotation(p.alive?p.pitch:-death.fall*.3,0,0);
+      // The visible first-person arms already rotate with the camera.
+      a.grip.update(p.id===viewId?{...p,pitch:0}:p,m.time);a.animation=a.grip.snapshot().locomotion;
+      a.gun.transform.setMatrix(mat4.multiply(a.frame.transform.localMatrix,a.grip.weaponMatrix));
       a.flash.transform.setPosition(...MUZZLES[p.weapon]);this.effects.flash(a.flash,p.alive?p.muzzle:0,p.weapon,p.ammo[p.weapon].clip);
     }
     this.gunRig.entity.disabled=!player.alive||(player.weapon==='sniper'&&player.aiming);
     const bob=player.moving?Math.sin(m.time*11)*.014:Math.sin(m.time*2)*.003;
     const reload=player.reload>0?Math.sin((1-player.reload/WEAPONS[player.weapon].reload)*Math.PI):0;
-    this.supportRig.transform.setPosition(player.weapon==='pistol'?.045:0,player.weapon==='pistol'?-.075:0,player.weapon==='pistol'?.21:0);
     this.gunRig.transform.setPosition(player.aiming?.015:.26,-.25+bob-reload*.35-(player.switching>0?.25:0),(player.weapon==='sniper'?-.80:-.64)+player.muzzle*.7+kick.back)
       .setRotation(-reload*.6+kick.barrel,0,reload*.45+kick.roll);
+    this.activeViewId=player.id;
+    let arms=this.viewArms.get(player.id);if(!arms){arms=new FirstPersonArms(this.characters[player.id]!,FIGHTER_CHARACTERS[player.id]!);this.viewArms.set(player.id,arms);this.gunRig.entity.addChild(arms.root);}
+    for(const [id,model] of this.viewArms)model.root.disabled=id!==player.id;
+    arms.sync(this.actors[player.id]!.grip.weaponMatrix);
     for(const [id,gun] of this.guns)gun.disabled=id!==player.weapon;
     const muzzle=MUZZLES[player.weapon];this.flash.transform.setPosition(muzzle[0]*.75,muzzle[1]*.75,muzzle[2]*.75);this.effects.flash(this.flash,player.muzzle,player.weapon,player.ammo[player.weapon].clip);
     this.renderedTraces=[];const liveIds=new Set(m.traces.map(t=>t.id));for(const id of this.tracerOrigins.keys())if(!liveIds.has(id))this.tracerOrigins.delete(id);
@@ -229,15 +228,15 @@ export class ArenaView {
   get swarmReady(){return this.swarm.ready;}
   async loadSwarm(signal:AbortSignal):Promise<void>{await this.swarm.load(signal);if(this.swarm.ready)this.loadedModels=4+CHARACTER_IDS.length+2;}
   combat(event:CombatEvent,time:number):void {this.effects.receive(event,time);this.utilities.receive(event,time);}
-  get combatVisuals(){return {...this.effects.snapshot(),utilities:this.utilities.snapshot(),swarm:this.swarm.snapshot(),tracers:this.renderedTraces,firstPersonFlash:!this.gunRig.entity.disabled&&!this.flash.entity.disabled,firstPersonWeaponVisible:!this.gunRig.entity.disabled,camera:{pitch:this.cameraTransform.rotation[0],yaw:this.cameraTransform.rotation[1],fov:this.camera.fov},weaponPose:{position:Array.from(this.gunRig.transform.position),rotation:Array.from(this.gunRig.transform.rotation)},worldFlashes:this.actors.filter(a=>!a.flash.entity.disabled&&!a.body.entity.disabled).length,corpses:this.actors.filter(a=>!a.body.entity.disabled&&a.pose.transform.rotation[0]!>.01).map(a=>({name:a.body.entity.name,rotation:Array.from(a.pose.transform.rotation),hip:a.pose.transform.position[1]}))};}
+  get combatVisuals(){return {...this.effects.snapshot(),utilities:this.utilities.snapshot(),swarm:this.swarm.snapshot(),tracers:this.renderedTraces,firstPersonFlash:!this.gunRig.entity.disabled&&!this.flash.entity.disabled,firstPersonWeaponVisible:!this.gunRig.entity.disabled,camera:{pitch:this.cameraTransform.rotation[0],yaw:this.cameraTransform.rotation[1],fov:this.camera.fov,y:this.cameraTransform.position[1]},weaponPose:{position:Array.from(this.gunRig.transform.position),rotation:Array.from(this.gunRig.transform.rotation)},worldFlashes:this.actors.filter(a=>!a.flash.entity.disabled&&!a.body.entity.disabled).length,corpses:this.actors.filter(a=>!a.body.entity.disabled&&a.pose.transform.rotation[0]!>.01).map(a=>({name:a.body.entity.name,rotation:Array.from(a.pose.transform.rotation),hip:a.pose.transform.position[1]}))};}
   dispose():void {
-    if(this.disposed)return;this.disposed=true;this.scene.destroy();
+    if(this.disposed)return;this.disposed=true;for(const arms of this.viewArms.values())arms.dispose();this.viewArms.clear();this.scene.destroy();
     for(const model of [...this.models,...this.characters])disposeGltfModel(model);this.models=[];this.characters=[];
     // Scene render systems own GPU caches; geometry/material values are plain CPU resources.
     this.effects.dispose();this.utilities.dispose();this.swarm.dispose();this.grenadeBodies=[];this.tracerOrigins.clear();this.materials.clear();this.guns.clear();this.actors=[];this.traces=[];this.grenades=[];
   }
   get modelInstances(){
     const count=(e:Entity):number=>Number(!!e.getComponent(Mesh3D))+e.children.reduce((n,c)=>n+count(c),0);
-    return {viewMeshes:[...this.guns.values()].map(count),worldMeshes:this.actors.map(a=>count(a.gun.entity)),grenadeMeshes:count(this.grenades[0]!.entity),characterMeshes:this.actors.map(a=>count(a.character.root)),characters:this.characters.length,characterModels:[...FIGHTER_CHARACTERS],animations:this.actors.map(a=>a.animation)};
+    return {viewMeshes:[...this.guns.values()].map(count),worldMeshes:this.actors.map(a=>count(a.gun.entity)),grenadeMeshes:count(this.grenades[0]!.entity),characterMeshes:this.actors.map(a=>count(a.character.root)),characters:this.characters.length,characterModels:[...FIGHTER_CHARACTERS],animations:this.actors.map(a=>a.animation),grips:this.actors.map(a=>a.grip.snapshot()),firstPersonArms:this.viewArms.get(this.activeViewId)?.snapshot()??null};
   }
 }

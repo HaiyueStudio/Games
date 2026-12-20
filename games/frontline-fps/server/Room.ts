@@ -17,7 +17,7 @@ export class Room {
   private fresh():Match {const m=createMatch(this.map,this.seed++);m.phase='playing';for(const p of m.fighters)p.controller='ai';return m;}
   get players():number{return [...this.seats.values()].filter(s=>s.peer!==null).length;}
   private syncPause():void{if(this.match.phase!=='finished')this.match.phase=this.players===1&&[...this.seats.values()].some(s=>s.peer&&s.paused)?'paused':'playing';}
-  private resetController(seat:Seat):void {const p=this.match.fighters[seat.id]!;p.controller=seat.peer&&!seat.ai?'external':'ai';p.name=seat.name;p.path=[];p.target=-1;p.think=0;}
+  private resetController(seat:Seat):void {const p=this.match.fighters[seat.id]!;p.controller=seat.peer&&!seat.ai?'external':'ai';p.name=seat.name;p.path=[];p.target=-1;p.think=0;delete p.hitBearing;}
   join(request:JoinRequest,peer:Peer):{token:string;id:number} {
     this.expire();let seat:Seat|undefined;
     if(request.token){seat=this.seats.get(request.token);if(!seat)throw new ProtocolError('SESSION_EXPIRED','Reconnect window expired. Join again.');if(seat.peer&&seat.peer!==peer)seat.peer.close(4001,'Session resumed elsewhere');}

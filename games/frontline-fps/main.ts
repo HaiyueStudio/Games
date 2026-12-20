@@ -56,7 +56,7 @@ function persist():void{preferences={...preferences,muted:audio.muted,...(!netwo
 function toggleSound():void{audio.toggle();persist();}
 function toggleAi():void{
   if(network.active){network.control(me().controller==='ai'?'human':'ai');viewId=network.playerId;clearInput();syncLook();if(me().controller==='ai')unlockPointer();return;}
-  const p=me();p.controller=p.controller==='ai'?'human':'ai';p.path=[];p.target=-1;p.think=0;viewId=0;clearInput();syncLook();
+  const p=me();p.controller=p.controller==='ai'?'human':'ai';p.path=[];p.target=-1;p.think=0;delete p.hitBearing;viewId=0;clearInput();syncLook();
   if(p.controller==='ai')unlockPointer();
   persist();
 }
@@ -91,7 +91,7 @@ function closeNetwork():void{if(network.active)leaveOnline();else hud?.showConne
 function control(id:number,controller:Controller):void{
   if(network.active){if(id!==network.playerId)throw Error('只能控制自己的联机角色');network.control(controller);viewId=id;clearInput();syncLook();if(controller!=='human')unlockPointer();return;}
   const p=match.fighters[id];if(!p||!['human','ai','external'].includes(controller)||(controller==='human'&&id!==0))throw Error('Invalid controller or fighter');
-  p.controller=controller;p.path=[];p.target=-1;p.think=0;external.delete(id);if(id===0){viewId=0;clearInput();syncLook();if(controller!=='human')unlockPointer();}
+  p.controller=controller;p.path=[];p.target=-1;p.think=0;delete p.hitBearing;external.delete(id);if(id===0){viewId=0;clearInput();syncLook();if(controller!=='human')unlockPointer();}
 }
 /** External AI/agent bridge, same command contract as local input and built-in bots. */
 function command(id:number,value:Command):void{
@@ -148,7 +148,12 @@ const api={snapshot,command,control,start:()=>start(false),pause,menu,map:change
       if(kind==='victory'){match.time=300-STEP;match.remaining=STEP;}if(kind==='defeat')s.core.hp=0;
       viewId=0;accumulator=0;clearInput();syncLook();view!.setMap(match.map);view!.setFighters(match.fighters);view!.sync(match,0);return snapshot();
     },
-    step:(count:number)=>{if(network.active)throw Error('联机模拟由服务器推进');for(let i=0;i<Math.max(0,Math.min(18000,Math.floor(count)));i++){tick(match);dispatchCombat(match.events);}view?.sync(match,viewId);return snapshot();},
+    step:(count:number)=>{
+      if(network.active)throw Error('联机模拟由服务器推进');
+      const before=match.time;
+      for(let i=0;i<Math.max(0,Math.min(18000,Math.floor(count)));i++){tick(match);dispatchCombat(match.events);}
+      view?.sync(match,viewId,match.time-before);return snapshot();
+    },
   }:{}),
 };
 async function boot():Promise<void>{
@@ -232,7 +237,7 @@ async function boot():Promise<void>{
       }
     }
     if(network.active)network.update();
-    view!.sync(match,viewId);hud!.sync(match,viewId,document.pointerLockElement===canvas||!!pad,tab,audio.muted,network.snapshot(),onlinePaused);frames++;
+    view!.sync(match,viewId,match.phase==='playing'&&!onlinePaused?dt:0);hud!.sync(match,viewId,document.pointerLockElement===canvas||!!pad,tab,audio.muted,network.snapshot(),onlinePaused);frames++;
   });
   Object.assign(window,{frontline:api});syncLook();
   if(query.get('ai')==='1'){match.fighters[0]!.controller='ai';start(false);}

@@ -1,9 +1,10 @@
 import { NavMesh, NavMeshPath } from '@haiyue/engine/navigation';
 import { MAPS, type ArenaMap, type Block, type MapId, type Vec3 } from '../maps/maps';
 import { createSwarm, tickSwarm, swarmCommand, raySwarm, hurtBug, type SwarmState } from './swarm';
-import { GRENADE_TYPES, GRENADE_ORDER, MAX_GRENADES, MAX_SMOKES, SMOKE_SECONDS, grenadeCount, flashExposure, flashOpacity, smokeObscuration, type GrenadeKind, type SmokeCloud } from './utilities';
+import { GRENADE_TYPES, GRENADE_ORDER, MAX_GRENADES, MAX_SMOKES, SMOKE_SECONDS, grenadeCount, flashExposure, flashOpacity, type GrenadeKind, type SmokeCloud } from './utilities';
 
 import { WEAPONS, type WeaponId } from './weapons';
+import { angleDiff, canSeeOpponent, noticeSideHit, turnTowardHit } from './perception';
 import { STEP, RADIUS, HEIGHT, STEP_HEIGHT, random, direction, eye, inside, obstructed, groundHeight, grounded, rayBox, coverDistance, visible } from './spatial';
 export { WEAPONS };export type { WeaponId };
 export { STEP, RADIUS, HEIGHT, STEP_HEIGHT, random, direction, eye, obstructed, groundHeight, grounded, rayBox, coverDistance, visible };
@@ -16,6 +17,7 @@ export type Fighter = {
   recoil:number; muzzle:number; hit:number; damageFlash:number; aiming:boolean; moving:boolean;
   flashbangs:number; smokeGrenades:number; utility:GrenadeKind; flash:number; flashStrength:number;
   route:number; think:number; path:Vec3[]; target:number; reaction:number; grenadeCooldown:number;
+  hitBearing?:{ yaw:number; until:number };
 };
 export type Grenade = { id:number; owner:number; kind?:GrenadeKind; pos:Vec3; vel:Vec3; fuse:number };
 export type Trace = { id:number; actor:number; weapon:WeaponId; from:Vec3; to:Vec3; age:number; team:0|1; hit:boolean };
@@ -49,9 +51,11 @@ export function createMatch(mapId:MapId='dust-route',seed=20261129,teamSize=5):M
   const m:Match={mode:mapId==='swarm-outpost'?'swarm':'team',swarm:null,map,fighters,grenades:[],smokes:[],traces:[],blasts:[],events:[],feed:[],time:0,remaining:300,phase:'menu',scores:[0,0],goal:40,winner:null,seed:seed>>>0,serial:0,nav:buildNavigation(map)};
   if(m.mode==='swarm'){m.swarm=createSwarm(m);for(const p of fighters){p.name=p.id===0?'YOU':`守军 ${p.id+1}`;p.yaw=0;}}return m;
 }
-function hurt(m:Match,victim:Fighter,damage:number,actor:Fighter,weapon:WeaponId|'grenade',headshot=false,contact?:{pos:Vec3;direction:Vec3}):void {
+function hurt(m:Match,victim:Fighter,damage:number,actor:Fighter,weapon:WeaponId|'grenade',headshot=false,contact?:{pos:Vec3;direction:Vec3},blastOrigin?:Vec3):void {
   if(!victim.alive||victim.team===actor.team||victim.protection>0)return;
   const absorbed=Math.min(victim.armor,damage*.35);victim.armor-=absorbed;victim.hp=Math.max(0,victim.hp-damage+absorbed);victim.damageFlash=.35;actor.hit=.15;
+  if(contact)noticeSideHit(victim,contact.direction,m.time);
+  else if(blastOrigin)noticeSideHit(victim,{x:victim.pos.x-blastOrigin.x,y:0,z:victim.pos.z-blastOrigin.z},m.time);
   m.events.push({kind:'hit',actor:actor.id,victim:victim.id,pos:contact?copy(contact.pos):{...victim.pos,y:victim.pos.y+1},direction:contact?.direction??direction(actor.yaw,actor.pitch),weapon,headshot});
   if(victim.hp>0)return;
   victim.alive=false;victim.respawn=3;victim.deaths++;actor.kills++;m.scores[actor.team]++;
@@ -122,25 +126,41 @@ export function moveFighter(map:ArenaMap,p:Fighter,c:Command,dt:number):void {
   // Prevent jumping through the tunnel ceiling.
   for(const b of map.blocks)if(b.solid&&inside(p.pos,b,RADIUS)&&oldY+height<=b.y-b.h/2+.001&&p.pos.y+height>b.y-b.h/2){p.pos.y=b.y-b.h/2-height;p.vy=0;}
 }
-const angleDiff=(a:number,b:number)=>Math.atan2(Math.sin(a-b),Math.cos(a-b));
 function botCommand(m:Match,p:Fighter,dt:number):Command {
   if(m.swarm)return swarmCommand(m,p,dt);
   if(flashOpacity(p)>.2){p.target=-1;p.think=0;p.reaction=.35;return {crouch:true,forward:-.15,reload:p.ammo[p.weapon].clip===0};}
-  const sight=(to:Vec3)=>visible(m.map,eye(p),to)&&smokeObscuration(m,eye(p),to)<.55;
-  const from=eye(p);p.think-=dt;
+  const hitYaw=turnTowardHit(p,m.time,dt);
+  if(hitYaw!==undefined)return {yaw:hitYaw,pitch:p.pitch*.9,reload:p.ammo[p.weapon].clip===0};
+
+  const sight=(enemy:Fighter|undefined):Vec3|undefined=>{
+    if(!enemy?.alive||enemy.team===p.team||enemy.protection>0)return;
+    const chest={...enemy.pos,y:enemy.pos.y+(enemy.crouch?.8:1.15)};
+    if(canSeeOpponent(m,p,chest))return chest;
+    const head=eye(enemy);
+    return canSeeOpponent(m,p,head)?head:undefined;
+  };
+  const from=eye(p);
+  let aim=sight(m.fighters[p.target]);
+  if(!aim)p.target=-1;
+  p.think-=dt;
   if(p.think<=0){
     p.think=.18+random(m)*.12;
-    const enemies=m.fighters.filter(e=>e.alive&&e.team!==p.team&&e.protection<=0&&sight(eye(e))).sort((a,b)=>Math.hypot(a.pos.x-p.pos.x,a.pos.z-p.pos.z)-Math.hypot(b.pos.x-p.pos.x,b.pos.z-p.pos.z));
-    const next=enemies[0]?.id??-1;if(next!==p.target){p.target=next;p.reaction=.23+random(m)*.22;}
+    let nearest=p.target,range=aim?Math.hypot(aim.x-from.x,aim.z-from.z):Infinity;
+    for(const enemy of m.fighters){
+      const distance=Math.hypot(enemy.pos.x-from.x,enemy.pos.z-from.z);
+      if(distance>=range)continue;
+      const point=sight(enemy);
+      if(point){nearest=enemy.id;range=distance;aim=point;}
+    }
+    if(nearest!==p.target){p.target=nearest;p.reaction=.23+random(m)*.22;}
   }
   p.reaction=Math.max(0,p.reaction-dt);
-  const target=m.fighters[p.target];
-  if(target?.alive&&sight(eye(target))){
-    const dx=target.pos.x-p.pos.x,dz=target.pos.z-p.pos.z,dist=Math.hypot(dx,dz),aim={...eye(target),y:target.pos.y+1.15};
+  if(aim){
+    const dx=aim.x-from.x,dz=aim.z-from.z,dist=Math.hypot(dx,dz);
     const yaw=Math.atan2(-dx,-dz),pitch=Math.atan2(aim.y-from.y,dist),step=dt*3.8;
     const facing=p.yaw+clamp(angleDiff(yaw,p.yaw),-step,step),up=p.pitch+clamp(pitch-p.pitch,-step,step);
     const available=GRENADE_ORDER.filter(kind=>grenadeCount(p,kind)>0),toss=dist>9&&dist<24&&p.grenadeCooldown===0&&available.length>0&&random(m)<dt*.15;
-    return {yaw:facing,pitch:up,fire:p.reaction===0&&Math.abs(angleDiff(yaw,facing))<.07,forward:dist>28?.35:dist<6?-.35:0,strafe:Math.sin(m.time*1.4+p.id*2)>.4?.5:-.5,
+    return {yaw:facing,pitch:up,fire:p.reaction===0&&Math.abs(angleDiff(yaw,facing))<.07&&Math.abs(pitch-up)<.08,forward:dist>28?.35:dist<6?-.35:0,strafe:Math.sin(m.time*1.4+p.id*2)>.4?.5:-.5,
       reload:p.ammo[p.weapon].clip===0,weapon:p.ammo[p.weapon].clip===0&&p.ammo[p.weapon].reserve===0?'pistol':p.weapon,
       grenade:toss,...(toss?{grenadeKind:available[(p.id+m.serial)%available.length]}:{}),aim:p.weapon==='sniper'};
   }
@@ -155,6 +175,7 @@ function botCommand(m:Match,p:Fighter,dt:number):Command {
   return {yaw:p.yaw+clamp(difference,-dt*4,dt*4),pitch:p.pitch*.9,forward:Math.abs(difference)<.6?1:.15,reload:p.ammo[p.weapon].clip<WEAPONS[p.weapon].magazine*.5};
 }
 function respawn(m:Match,p:Fighter):void {
+  delete p.hitBearing;
   // Prefer the spawn with the best distance to live opponents.
   const spawns=m.swarm?m.map.spawns.flat():m.map.spawns[p.team],ranked=spawns.map(pos=>({pos,d:Math.min(...m.fighters.filter(e=>e.alive&&e.team!==p.team).map(e=>Math.hypot(e.pos.x-pos.x,e.pos.z-pos.z)),100)})).sort((a,b)=>b.d-a.d);
   p.pos=copy(ranked[(p.id+p.deaths)%Math.min(2,ranked.length)]!.pos);p.yaw=p.team===0?0:Math.PI;p.pitch=0;p.vy=0;p.alive=true;p.hp=100;p.armor=50;p.protection=2;
@@ -197,7 +218,7 @@ export function tick(m:Match,commands:ReadonlyMap<number,Command>=new Map(),dt=S
     }
     const owner=m.fighters[g.owner]!;m.blasts.push({pos:copy(g.pos),age:0});m.events.push({kind:'explosion',actor:g.owner,pos:copy(g.pos)});
     for(const e of m.swarm?.enemies??[]){const point={...e.pos,y:e.pos.y+.5},d=Math.hypot(point.x-g.pos.x,point.y-g.pos.y,point.z-g.pos.z);if(e.hp>0&&d<8&&visible(m.map,g.pos,point))hurtBug(m,e,(1-d/8)*155,owner,false,point,{x:0,y:1,z:0},true);}
-    for(const p of m.fighters){const d=Math.hypot(p.pos.x-g.pos.x,p.pos.y+.8-g.pos.y,p.pos.z-g.pos.z);if(d<8&&visible(m.map,g.pos,{...p.pos,y:p.pos.y+.8}))hurt(m,p,(1-d/8)*155,owner,'grenade');}
+    for(const p of m.fighters){const d=Math.hypot(p.pos.x-g.pos.x,p.pos.y+.8-g.pos.y,p.pos.z-g.pos.z);if(d<8&&visible(m.map,g.pos,{...p.pos,y:p.pos.y+.8}))hurt(m,p,(1-d/8)*155,owner,'grenade',false,undefined,g.pos);}
   }
   m.grenades=m.grenades.filter(g=>g.fuse>0);
   if(m.swarm){tickSwarm(m,dt);return;}

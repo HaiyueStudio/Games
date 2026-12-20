@@ -3,6 +3,7 @@ import { direction, eye, groundHeight, obstructed, random, rayBox, visible } fro
 import { WEAPONS } from './weapons';
 import type { Command, Fighter, Match } from './model';
 import { smokeObscuration } from './utilities';
+import { canSeeOpponent, noticeSideHit, turnTowardHit } from './perception';
 import type { Vec3, Block } from '../maps/maps';
 
 export const MAX_SWARM_ENEMIES=48, MAX_SWARM_ELITES=8, SURVIVAL_SECONDS=300;
@@ -57,14 +58,25 @@ export function hurtBug(m:Match,e:SwarmEnemy,damage:number,p:Fighter,weak:boolea
 }
 export function swarmCommand(m:Match,p:Fighter,dt:number):Command {
   const s=m.swarm!;if(p.flash>.5)return {reload:p.ammo[p.weapon].clip===0,crouch:true};
+  const hitYaw=turnTowardHit(p,m.time,dt);
+  if(hitYaw!==undefined)return {yaw:hitYaw,pitch:p.pitch*.9,reload:p.ammo[p.weapon].clip===0};
   const low=p.ammo[p.weapon].reserve<10||p.hp<35;
-  const enemies=s.enemies.filter(e=>e.hp>0&&visible(m.map,eye(p),e.pos)&&smokeObscuration(m,eye(p),e.pos)<.55).sort((a,b)=>Math.hypot(a.pos.x-p.pos.x,a.pos.z-p.pos.z)-Math.hypot(b.pos.x-p.pos.x,b.pos.z-p.pos.z));
-  const target=enemies[0],station=[...SWARM_SUPPLIES].sort((a,b)=>Math.hypot(a.x-p.pos.x,a.z-p.pos.z)-Math.hypot(b.x-p.pos.x,b.z-p.pos.z))[0]!;
+  let target:Vec3|undefined,range=Infinity;
+  if(!low)for(const enemy of s.enemies){
+    const distance=Math.hypot(enemy.pos.x-p.pos.x,enemy.pos.z-p.pos.z);
+    if(enemy.hp<=0||distance>=range)continue;
+    const weak=enemy.kind==='elite'?weakPoint(enemy).pos:undefined;
+    const body={...enemy.pos,y:enemy.pos.y+(enemy.kind==='elite'?1.1:.45)};
+    const point=weak&&canSeeOpponent(m,p,weak)?weak:canSeeOpponent(m,p,body)?body:undefined;
+    if(point){target=point;range=distance;}
+  }
+  const station=[...SWARM_SUPPLIES].sort((a,b)=>Math.hypot(a.x-p.pos.x,a.z-p.pos.z)-Math.hypot(b.x-p.pos.x,b.z-p.pos.z))[0]!;
   let moveGoal:Vec3|null=null;
   p.think-=dt;
   if(!target||low){const destination=low?station:{x:(p.id%5-2)*5,y:0,z:p.id<5?8:15};const goalKey=low?(station.x<0?100:101):200+p.id;if(p.route!==goalKey||p.think<=0&&Math.hypot(destination.x-p.pos.x,destination.z-p.pos.z)>2){p.route=goalKey;p.think=1.2;const path=m.nav.findPath([p.pos.x,p.pos.y,p.pos.z],[destination.x,destination.y,destination.z],{radius:.32},new NavMeshPath());p.path=Array.from({length:path.pointCount},(_,i)=>({x:path.points[i*3]!,y:path.points[i*3+1]!,z:path.points[i*3+2]!}));}while(p.path.length&&Math.hypot(p.path[0]!.x-p.pos.x,p.path[0]!.z-p.pos.z)<.6)p.path.shift();moveGoal=p.path[0]??destination;}
-  const aim=target&&!low?(target.kind==='elite'?weakPoint(target).pos:{...target.pos,y:target.pos.y+.45}):moveGoal!;
-  const dx=aim.x-p.pos.x,dz=aim.z-p.pos.z,dist=Math.hypot(dx,dz),yaw=Math.atan2(-dx,-dz),pitch=Math.atan2(aim.y-eye(p).y,dist),turn=dt*4.5;
+  const aim=target??moveGoal!;
+  const dx=aim.x-p.pos.x,dz=aim.z-p.pos.z,dist=Math.hypot(dx,dz),standingGuard=!target&&!low&&dist<=.6;
+  const yaw=standingGuard?(p.id%5-2)*-.32:Math.atan2(-dx,-dz),pitch=standingGuard?0:Math.atan2(aim.y-eye(p).y,dist),turn=dt*4.5;
   const facing=p.yaw+Math.max(-turn,Math.min(turn,delta(yaw,p.yaw))),up=p.pitch+Math.max(-turn,Math.min(turn,pitch-p.pitch));
   const pulse=Math.floor((m.time+p.id*.037)/.3)!==Math.floor((m.time-dt+p.id*.037)/.3);
   const fire=!!target&&!low&&dist<42&&Math.abs(delta(yaw,facing))<.09&&Math.abs(up-pitch)<.08&&pulse;
@@ -72,6 +84,7 @@ export function swarmCommand(m:Match,p:Fighter,dt:number):Command {
 }
 function attackFighter(m:Match,e:SwarmEnemy,p:Fighter):void {
   if(p.protection>0)return;const damage=e.kind==='elite'?32:9,absorb=Math.min(p.armor,damage*.35);p.armor-=absorb;p.hp=Math.max(0,p.hp-damage+absorb);p.damageFlash=.35;
+  noticeSideHit(p,{x:p.pos.x-e.pos.x,y:0,z:p.pos.z-e.pos.z},m.time);
   m.events.push({kind:'hit',actor:-e.id,victim:p.id,pos:{...p.pos,y:p.pos.y+.9},direction:direction(e.yaw,0)});
   if(p.hp>0)return;p.alive=false;p.deaths++;p.respawn=3;m.scores[1]++;m.events.push({kind:'kill',actor:-e.id,victim:p.id,pos:{...p.pos}});
 }

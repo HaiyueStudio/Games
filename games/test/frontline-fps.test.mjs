@@ -10,6 +10,9 @@ const {UtilityEffects}=await import('../frontline-fps/rendering/UtilityEffects.t
 const {swarmDifficulty,spawnBug,raySwarm,weakPoint,hurtBug,MAX_SWARM_ENEMIES,MAX_SWARM_ELITES}=await import('../frontline-fps/rules/swarm.ts');
 const {MAPS}=await import('../frontline-fps/maps/maps.ts');
 const {CHARACTER_IDS,FIGHTER_CHARACTERS}=await import('../frontline-fps/rendering/characters.ts');
+const {CharacterPose,WORLD_GRIPS}=await import('../frontline-fps/rendering/CharacterPose.ts');
+const {StairCamera}=await import('../frontline-fps/rendering/StairCamera.ts');
+const {FirstPersonArms}=await import('../frontline-fps/rendering/FirstPersonArms.ts');
 const {isPreferences}=await import('../frontline-fps/rules/preferences.ts');
 const {instantiateModel}=await import('../frontline-fps/rendering/modelInstances.ts');
 const {crosshairRects,collapsePose,MUZZLES,sniperRecoil,scopeGeometry,explosionShake}=await import('../frontline-fps/rendering/combatVisuals.ts');
@@ -49,6 +52,21 @@ test('insects damage the reactor, cause a loss at zero durability and stop with 
 test('outpost supply stations replenish bounded ammunition and medical supplies on a cooldown',()=>{
   const m=controlled('swarm-outpost'),p=m.fighters[0];p.pos={x:7,y:0,z:18.8};p.hp=20;p.armor=0;p.ammo.rifle.reserve=0;p.grenades=0;p.smokeGrenades=0;m.time=25;tick(m);assert.equal(p.ammo.rifle.reserve,120);assert.equal(p.hp,50);assert.equal(p.armor,20);assert.equal(p.grenades,1);assert.equal(p.smokeGrenades,1);
   p.ammo.rifle.reserve=3;tick(m);assert.equal(p.ammo.rifle.reserve,3);step(m,1200);assert.equal(p.ammo.rifle.reserve,120);assert.ok(p.hp<=100&&p.armor<=50&&p.grenades<=2);
+});
+test('an outpost guard can turn toward a rear melee hit without firing before looking',()=>{
+  const m=controlled('swarm-outpost'),[guard,teammate]=m.fighters;
+  m.map={...m.map,blocks:[]};m.swarm.nextSpawn=m.swarm.nextElite=1000;
+  Object.assign(guard,{controller:'ai',pos:{x:-10,y:0,z:8},yaw:0});
+  teammate.pos={x:18,y:0,z:24};
+  const enemy=spawnBug(m,'crawler',0);enemy.pos={x:-10,y:0,z:9.1};enemy.yaw=0;
+  tick(m);
+  assert.ok(guard.hp<100&&guard.hitBearing,'a successful enemy attack provides a rear bearing');
+  assert.equal(guard.ammo.rifle.clip,30);
+  step(m,12);
+  assert.ok(Math.abs(guard.yaw)>.8,'the guard abandons its normal heading to investigate the hit');
+  assert.equal(guard.ammo.rifle.clip,30,'the guard still cannot see the target during the turn');
+  for(let i=0;i<65&&guard.ammo.rifle.clip===30;i++)tick(m);
+  assert.ok(guard.ammo.rifle.clip<30,'the guard fires once the enemy is in view');
 });
 test('converted creature assets retain attribution, texture/animation data and independent animated skin palettes',async()=>{
   const base=new URL('../frontline-fps/assets/',import.meta.url),provenance=JSON.parse(readFileSync(new URL('swarm-provenance.json',base)));assert.equal(provenance.files.length,2);
@@ -96,6 +114,59 @@ test('smoke deployment is nonlethal, bounded and frozen with flash countdowns wh
   tick(m);assert.equal(m.smokes.length,MAX_SMOKES);assert.equal(m.grenades.length,0);assert.equal(p.hp,100);p.flash=2;p.flashStrength=1;m.phase='paused';const before=JSON.stringify(m.smokes);step(m,180);assert.equal(JSON.stringify(m.smokes),before);assert.equal(p.flash,2);
 });
 
+test('a bot patrols without tracking a flank, and turns only after a real hit from behind',()=>{
+  const m=controlled(),[bot,attacker]=m.fighters;
+  m.map={...m.map,blocks:[]};
+  Object.assign(bot,{pos:{x:0,y:0,z:0},yaw:0,controller:'ai',path:[{x:0,y:0,z:-15}]});
+  attacker.pos={x:7,y:0,z:1};
+  step(m,8);
+  assert.equal(bot.target,-1,'an exposed opponent to the side is outside the cone');
+  attacker.pos={x:0,y:0,z:8};
+  step(m,8);
+  assert.equal(bot.target,-1);
+  assert.equal(bot.yaw,0);
+
+  tick(m,new Map([[attacker.id,{yaw:Math.PI/2,fire:true}]]));
+  assert.equal(bot.hitBearing,undefined,'a missed shot carries no damage cue');
+  assert.equal(bot.hp,100);
+  attacker.cooldown=0;
+  tick(m,new Map([[attacker.id,{yaw:0,pitch:-.042,fire:true}]]));
+  assert.ok(bot.hp<100&&bot.hitBearing,'the actual hit provides an incoming direction');
+  tick(m);
+  assert.ok(Math.abs(bot.yaw)>0&&Math.abs(bot.yaw)<.1,'the bot starts a turn instead of snapping around');
+  assert.equal(bot.target,-1,'a damage direction alone cannot identify the attacker');
+  assert.equal(bot.ammo.rifle.clip,30);
+  for(let i=0;i<95&&bot.ammo.rifle.clip===30;i++)tick(m);
+  assert.equal(bot.target,attacker.id,'after turning, the visible opponent can be acquired');
+  assert.ok(bot.ammo.rifle.clip<30,'the bot returns fire after seeing the opponent');
+});
+
+test('opaque cover hides even a previously acquired opponent and prevents firing at a rear damage cue',()=>{
+  const m=controlled(),[bot,attacker]=m.fighters;
+  const wall={x:0,y:1.5,z:-4,w:12,h:3,d:.4,kind:'wall',solid:true};
+  m.map={...m.map,blocks:[]};
+  Object.assign(bot,{pos:{x:0,y:0,z:0},yaw:0,controller:'ai',path:[{x:0,y:0,z:-15}]});
+  attacker.pos={x:0,y:0,z:-7};
+  tick(m);
+  assert.equal(bot.target,attacker.id,'the same opponent can be acquired in open sight');
+  m.map.blocks=[wall];
+  bot.reaction=0;
+  step(m,15);
+  assert.equal(bot.target,-1,'the acquired target is cleared as soon as the wall blocks sight');
+  assert.equal(bot.ammo.rifle.clip,30);
+
+  m.map.blocks=[];
+  attacker.pos={x:0,y:0,z:8};
+  tick(m,new Map([[attacker.id,{yaw:0,pitch:-.048,fire:true}]]));
+  assert.ok(bot.hitBearing);
+  m.map.blocks=[{...wall,z:4}];
+  attacker.pos={x:2,y:0,z:9};
+  step(m,40);
+  assert.ok(Math.abs(bot.yaw)>2.8,'the bot turns toward the old impact direction');
+  assert.equal(bot.target,-1,'the direction cue does not expose the new position behind cover');
+  assert.equal(bot.ammo.rifle.clip,30,'no shot is fired without a visible target');
+});
+
 test('persistent utility rendering uses bounded reusable slots and clears on reset/dispose',()=>{
   const entities=[],effects=new UtilityEffects({add:e=>entities.push(e)}),m=controlled();
   m.smokes=Array.from({length:MAX_SMOKES},(_,i)=>({id:i,pos:{x:i,y:.1,z:0},age:2}));effects.sync(m,0,0);assert.equal(effects.snapshot().clouds,MAX_SMOKES);assert.equal(effects.snapshot().sprites,MAX_SMOKES*48);
@@ -120,6 +191,47 @@ test('Dust stairs can be walked in both directions, and jumping from the terrace
   assert.ok(apex>2.7&&apex<2.85);assert.equal(p.pos.y,1.8);assert.equal(grounded(m.map,p),true);
   for(let i=0;i<120;i++)moveFighter(m.map,p,{forward:-1},STEP);
   assert.ok(p.pos.z>-4);assert.equal(p.pos.y,0);
+});
+test('the first-person camera smooths both Dust staircases without changing jumps or carrying offsets into another view',()=>{
+  const m=controlled('dust-route');
+  for(const [x,start,end,top] of [[29.5,-2.8,-11,1.8],[11,1.2,-5.1,1.44]]){
+    for(const renderHz of [30,60,120]){
+      const player={...m.fighters[0],pos:{x,y:0,z:start},weapon:'pistol'},camera=new StairCamera();
+      camera.setMap(m.map);
+      const dt=1/renderHz;
+      let renderTime=0, simulationTime=0, previousY=eye(player).y, maxChange=0, maxRawChange=0;
+      camera.update(m.map,player,0);
+      const render=command=>{
+        renderTime+=dt;
+        const raw=player.pos.y;
+        while(simulationTime+STEP<=renderTime+1e-7){moveFighter(m.map,player,command,STEP);simulationTime+=STEP;}
+        const offset=camera.update(m.map,player,dt),y=eye(player).y+offset;
+        maxRawChange=Math.max(maxRawChange,Math.abs(player.pos.y-raw));
+        maxChange=Math.max(maxChange,Math.abs(y-previousY));
+        if(command.forward)assert.ok((y-previousY)*command.forward>-.001,'camera does not bounce in the opposite direction between treads');
+        previousY=y;
+        return offset;
+      };
+      for(let i=0;i<renderHz*2&&player.pos.z>end;i++)render({forward:1,sprint:true});
+      assert.ok(Math.abs(player.pos.y-top)<.001,'collision still reaches the exact platform height');
+      for(let i=0;i<renderHz/2;i++)render({});
+      assert.ok(Math.abs(previousY-eye(player).y)<.001,'camera settles at the actual eye height on the terrace');
+      for(let i=0;i<renderHz*2&&player.pos.z<start;i++)render({forward:-1,sprint:true});
+      assert.equal(player.pos.y,0);
+      for(let i=0;i<renderHz/2;i++)render({});
+      assert.ok(Math.abs(previousY-eye(player).y)<.001,'camera settles again after going down');
+      assert.ok(maxRawChange>=.17&&maxChange<.115,`${renderHz} Hz: physical rise ${maxRawChange}, visible rise ${maxChange}`);
+
+      moveFighter(m.map,player,{jump:true},STEP);
+      assert.ok(player.vy>5&&player.pos.y>.09);
+      assert.equal(camera.update(m.map,player,STEP),0,'jump height is visible immediately');
+      for(let i=0;i<90;i++){moveFighter(m.map,player,{},STEP);assert.equal(camera.update(m.map,player,STEP),0,'landing is not treated as a step');}
+      let offset=0;
+      for(let i=0;i<45&&offset===0;i++){moveFighter(m.map,player,{forward:1},STEP);offset=camera.update(m.map,player,STEP);}
+      assert.ok(offset<-.1,'first tread produces the expected camera correction');
+      assert.equal(camera.update(m.map,{...player,id:1},STEP),0,'changing the viewed fighter clears the previous stair correction');
+    }
+  }
 });
 test('Dust boxes require jumping, support stable landings, and allow a second elevated jump without air jumps',()=>{
   const m=controlled('dust-route'),p=m.fighters[0];p.pos={x:3.1,y:0,z:26};p.yaw=0;
@@ -359,6 +471,67 @@ test('nine HD character files preserve original textures, animation, provenance 
       applyGltfAnimationClip(a.animationClips.find(c=>c.name==='Walk'),.24);assert.ok(ga.some((g,i)=>digest(g)!==before[i]));assert.deepEqual(gb.map(digest),other);
       applyGltfAnimationClip(a.animationClips.find(c=>c.name==='Crouch'),.1);assert.ok(ga.every(g=>g.skinning.jointMatrices.every(Number.isFinite)));
     }finally{disposeGltfModel(a);if(b)disposeGltfModel(b);}
+  }
+});
+
+test('all nine characters retain leg gait while both hands grip every weapon in standing and crouching movement',async()=>{
+  const {Transform3D}=await import('@haiyue/engine/components'),{vec3,mat4}=await import('wgpu-matrix');
+  for(const name of CHARACTER_IDS){
+    const bytes=readFileSync(new URL(`../frontline-fps/assets/models/goldsrc/${name}.glb`,import.meta.url)),model=await loadGltfModel('data:model/gltf-binary;base64,'+bytes.toString('base64'),{assetManager:null});
+    try{
+      const targets=new Map(model.animationClips[0].channels.map(c=>[c.target.entity.name,c.target]));
+      applyGltfAnimationClip(model.animationClips.find(c=>c.name==='Walk'),7/30);
+      const foot=targets.get('Bip01 L Foot').entity.getComponent(Transform3D),walkingFoot=Array.from(foot.worldMatrix);
+      const rig=new CharacterPose(model);
+      for(const weapon of ['rifle','pistol','sniper'])for(const crouch of [false,true])for(const moving of [false,true])for(const pitch of [-.5,0,.5]){
+        rig.update({alive:true,moving,crouch,weapon,pitch,reload:0,muzzle:0},.25);
+        const s=rig.snapshot();assert.equal(s.holding,'RifleAim');assert.equal(s.locomotion,crouch?(moving?'CrouchWalk':'Crouch'):moving?'Walk':'Idle');
+        const palms={};for(const [side,label] of [['right','R'],['left','L']])palms[side]=vec3.transformMat4([2.5,-.4,0],targets.get(`Bip01 ${label} Hand`).transform.worldMatrix);
+        for(const side of ['right','left'])assert.ok(vec3.distance(palms[side],vec3.transformMat4(WORLD_GRIPS[weapon][side],rig.weaponMatrix))<.01,`${name} ${weapon} ${crouch} ${moving} ${pitch}: ${side} palm touches the weapon`);
+        if(pitch===0)for(const label of ['L','R']){
+          const wrist=targets.get(`Bip01 ${label} Hand`).transform.worldMatrix;
+          const elbow=targets.get(`Bip01 ${label} Forearm`).transform.worldMatrix;
+          const forearm=vec3.subtract(mat4.getTranslation(wrist),mat4.getTranslation(elbow));
+          const fingers=vec3.transformMat4Upper3x3([1,0,0],wrist);
+          assert.ok(vec3.angle(forearm,fingers)<Math.PI/3,`${name} ${weapon} ${label}: the wrist stays within a natural bend while holding the weapon`);
+        }
+        assert.ok(Math.abs(palms.left[0]-palms.right[0])<.15,'arms cannot return to the gait T-pose');assert.ok(rig.weaponMatrix.every(Number.isFinite));
+        if(!crouch&&moving)assert.ok(foot.worldMatrix.every((v,i)=>Math.abs(v-walkingFoot[i])<.0001),'upper-body grip must not overwrite lower-body gait');
+      }
+      rig.update({alive:true,moving:true,crouch:false,weapon:'rifle',pitch:0,reload:1.2,muzzle:0},.8);assert.equal(rig.snapshot().holding,'RifleReload');assert.ok(rig.snapshot().rightError<.01,'reload keeps the weapon in the right hand');
+      const body=new Entity('translated player').addComponent(new CartesianTransform3D().setPosition(7,2,-5).setRotation(0,1.1,0)),hips=new Entity('hips').addComponent(new CartesianTransform3D().setPosition(0,.82,0)),frame=new Entity('model').addComponent(new CartesianTransform3D().setPosition(0,-.82,0));body.addChild(hips);hips.addChild(frame);frame.addChild(model.root);
+      rig.update({alive:true,moving:true,crouch:true,weapon:'pistol',pitch:.2,reload:0,muzzle:0},.9);
+      const world=mat4.multiply(body.getComponent(Transform3D).localMatrix,mat4.multiply(hips.getComponent(Transform3D).localMatrix,frame.getComponent(Transform3D).localMatrix)),weaponWorld=mat4.multiply(world,rig.weaponMatrix);
+      const right=vec3.transformMat4([2.5,-.4,0],targets.get('Bip01 R Hand').transform.worldMatrix);assert.ok(vec3.distance(right,vec3.transformMat4(WORLD_GRIPS.pistol.right,weaponWorld))<.01,'world movement and hip offsets keep the weapon attached');
+    }finally{disposeGltfModel(model);}
+  }
+});
+
+test('first person uses each current HD character forearms, original textures and live skinning without copying torso or changing world meshes',async()=>{
+  for(const name of CHARACTER_IDS){
+    const bytes=readFileSync(new URL(`../frontline-fps/assets/models/goldsrc/${name}.glb`,import.meta.url)),model=await loadGltfModel('data:model/gltf-binary;base64,'+bytes.toString('base64'),{assetManager:null});let arms;
+    try{
+      const skins=model.animationClips[0].skinnedPrimitives,originalIndices=skins.map(s=>Array.from(s.geometry.indices)),pose=new CharacterPose(model);arms=new FirstPersonArms(model,name);
+      const sourceMeshes=new Map();const visit=e=>{const mesh=e.getComponent(Mesh3D);if(mesh)sourceMeshes.set(mesh.geometry,mesh);e.children.forEach(visit);};visit(model.root);
+      const state=arms.snapshot();assert.equal(state.character,name);assert.ok(state.skinned&&state.textured&&state.meshes>0&&state.triangles>100);
+      assert.ok(state.triangles<originalIndices.reduce((n,a)=>n+a.length/3,0)/2,'first person renders an arm subset, excluding the torso and head');
+      for(const child of arms.root.children){
+        const mesh=child.getComponent(Mesh3D),source=skins.find(s=>s.geometry.skinning.weights===mesh.geometry.skinning.weights);assert.ok(source);assert.equal(mesh.material,sourceMeshes.get(source.geometry).material,'the current character original sleeve and glove textures are retained');
+        for(const index of mesh.geometry.indices){
+          let weight=0;for(let j=0;j<4;j++){const vertex=index*4+j,target=source.jointTargets[source.geometry.skinning.joints[vertex]];for(let e=target?.entity;e&&e!==model.root;e=e.parent)if(/^Bip01 [LR] Forearm$/.test(e.name)){weight+=source.geometry.skinning.weights[vertex];break;}}
+          assert.ok(weight>.5,'every rendered vertex belongs to a forearm, hand or finger');
+        }
+      }
+      let before;
+      for(const weapon of ['rifle','pistol','sniper']){
+        pose.update({alive:true,moving:true,crouch:false,weapon,pitch:.4,reload:0,muzzle:0},.25);arms.sync(pose.weaponMatrix);
+        for(const child of arms.root.children){const geometry=child.getComponent(Mesh3D).geometry,source=skins.find(s=>s.geometry.skinning.weights===geometry.skinning.weights);assert.deepEqual(geometry.skinning.jointMatrices,source.geometry.skinning.jointMatrices);assert.notEqual(geometry.skinning.jointMatrices,source.geometry.skinning.jointMatrices,'view palette storage cannot mutate the world character');}
+        const palette=arms.root.children[0].getComponent(Mesh3D).geometry.skinning.jointMatrices.slice();if(before)assert.notDeepEqual(palette,before,'switching weapons changes the actual first person skin pose');before=palette;
+      }
+      pose.update({alive:true,moving:false,crouch:true,weapon:'sniper',pitch:0,reload:1,muzzle:0},1);arms.sync(pose.weaponMatrix);assert.notDeepEqual(arms.root.children[0].getComponent(Mesh3D).geometry.skinning.jointMatrices,before,'reload updates the visible hand skeleton');
+      assert.deepEqual(skins.map(s=>Array.from(s.geometry.indices)),originalIndices,'extracting view arms never removes triangles from the world character');
+      arms.dispose();assert.equal(arms.snapshot().meshes,0);
+    }finally{arms?.dispose();disposeGltfModel(model);}
   }
 });
 
