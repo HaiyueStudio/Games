@@ -275,6 +275,8 @@ export async function readBabaLevel(source: ArrayBuffer, sidecar: string, id: st
         if (!layer) edges.add(y * width + x);
         continue;
       }
+      // Layers can have different padding, but real tiles must fit the base grid.
+      if (x >= width || y >= height) throw fail();
       let tile = byCode.get(code);
       if (!tile) {
         unknown.add(code);

@@ -6,7 +6,7 @@ import { gameSession } from '../../session/SessionPause';
 import { SingleSlotGameSave, type AutoSaveStatus } from '../../save/SingleSlotGameSave';
 import { LagoonAudio } from '../audio/LagoonAudio';
 import { builtinPack, localPacks, officialPacks, type LevelPack } from '../levels/pack';
-import { isWorldDraft, levelFromDraft, newDraft, packFromDraft, palettes, sameCell, WorldEditor, type Cell, type WorldDraft } from '../levels/editor';
+import { encodeDraft, isWorldDraft, levelFromDraft, newDraft, packFromDraft, palettes, sameCell, WorldEditor, type Cell, type WorldDraft } from '../levels/editor';
 import type { Direction } from '../levels/baba-format';
 import type { GateType } from '../levels/gates';
 import { LagoonScene } from '../rendering/scene';
@@ -14,7 +14,7 @@ import { LagoonPortal, type PortalFocus } from '../rendering/portal';
 import { Campaign } from '../rules/campaign';
 import { isMap, Puzzle, type Move } from '../rules/game';
 import { RuleComplexityError } from '../rules/syntax';
-import { LevelCapacityError } from '../levels/limits';
+import { LevelCapacityError, levelLimits } from '../levels/limits';
 import { player, vectors, type RuleContext } from '../rules/properties';
 import { isOfficialProgress, isProgress, isSlotProgress, type OfficialProgress, type SlotProgress } from '../rules/progress';
 import { copy, LagoonHud, pauseActions, rowsPerPage, type HudAction } from '../ui/hud';
@@ -204,6 +204,8 @@ class LagoonGame {
       playtest: this.mode === 'test' });
   }
   private statusMessage(): string {
+    if (this.mode === 'editor' && this.editor?.limit === 'links') return `每张地图最多 ${levelLimits.editorLinks} 个入口`;
+    if (this.mode === 'editor' && this.editor?.limit === 'bytes') return '工程不能超过 8 MiB，已保留原草稿';
     if (this.message) return this.message;
     if (this.mode === 'editor') return this.draftSaveFailed ? screenCopy.storageError : '';
     if (this.mode === 'home' && this.unreadSlots.size) return screenCopy.loadError;
@@ -340,24 +342,26 @@ class LagoonGame {
     this.message = '';
     this.refresh();
   }
+  private hasSlot(index: number): boolean {
+    return !!this.slots[index] || this.unreadSlots.has(index);
+  }
   private homeAction(index: number): void {
     if (this.busy || this.mode !== 'home' || gameSession.paused) return;
     this.audio.play('click');
     this.message = '';
     if (this.homePage === 'main') {
       if (index === 2) { void this.startEditor(); return; }
-      if (index === 0 || index === 1 && (this.slots.some(Boolean) || this.unreadSlots.size)) {
+      if (index === 0 || index === 1 && this.slots.some((_, i) => this.hasSlot(i))) {
         this.homePage = index === 0 ? 'new' : 'continue';
-        this.homeIndex = index === 0 ? Math.max(0, this.slots.findIndex((save, slot) => !save && !this.unreadSlots.has(slot))) :
-          this.slots.findIndex((save, slot) => save || this.unreadSlots.has(slot));
+        this.homeIndex = Math.max(0, this.slots.findIndex((_, i) => this.hasSlot(i) === (index === 1)));
       }
     } else if (this.homePage === 'overwrite') {
       if (index === 0) { void this.beginSlot(this.overwrite, true); return; }
       this.homeBack();
     } else if (index === 3) this.homeBack();
     else if (index >= 0 && index < this.slots.length) {
-      if (this.homePage === 'continue') { if (this.slots[index] || this.unreadSlots.has(index)) void this.beginSlot(index, false); }
-      else if (this.slots[index] || this.unreadSlots.has(index)) { this.overwrite = index; this.homePage = 'overwrite'; this.homeIndex = 1; }
+      if (this.homePage === 'continue') { if (this.hasSlot(index)) void this.beginSlot(index, false); }
+      else if (this.hasSlot(index)) { this.overwrite = index; this.homePage = 'overwrite'; this.homeIndex = 1; }
       else void this.beginSlot(index, true);
     }
     this.refresh();
@@ -365,6 +369,7 @@ class LagoonGame {
   private async beginSlot(slot: number, fresh: boolean): Promise<void> {
     if (this.busy) return;
     this.busy = true;
+    this.message = copy.load;
     this.refresh();
     try {
       await this.autosaves[slot]!.flush();
@@ -389,9 +394,7 @@ class LagoonGame {
       const campaign = new Campaign(coral, saved?.campaign);
       this.campaigns.set(coral, campaign);
       this.overworld = new Puzzle(map, saved?.rooms.find(room => room.id === map.id)?.state, campaign);
-      this.mode = 'play';
       this.library = false;
-      this.scene?.setHome(false);
       await this.openStart(pack);
       if (!this.puzzle) throw Error('The starting room could not be loaded');
     } catch (error) {
@@ -433,7 +436,6 @@ class LagoonGame {
     this.paused = false;
     this.pending = undefined;
     this.message = '';
-    this.scene?.setHome(false);
     this.redrawEditor();
   }
   private choices(): readonly string[] { return this.tab === 'map' ? editorMapTools : palettes[this.tab]; }
@@ -461,6 +463,7 @@ class LagoonGame {
       this.scene?.setPuzzle(Puzzle.preview(level));
       this.message = copy.complexRules;
     }
+    this.scene?.setHome(false);
     if (persist) this.draftAutosave.schedule(editor.project);
     this.refresh();
   }
@@ -470,12 +473,13 @@ class LagoonGame {
     if (editor.paint(at, erase ? '@erase' : editor.brush, stack)) { this.message = ''; this.redrawEditor(true); }
     else {
       this.scene?.setEditorCursor(editor.cursor);
-      if (editor.brush === '@select') this.refresh();
+      if (editor.limit || editor.brush === '@select') this.refresh();
     }
   }
   private editorAction(action: EditorCommand): void {
     const editor = this.editor;
     if (!editor || this.mode !== 'editor' || this.busy || this.naming || gameSession.paused) return;
+    editor.limit = undefined;
     this.audio.play('click');
     this.message = '';
     if (action === 'home') { this.homeScreen(); return; }
@@ -486,6 +490,7 @@ class LagoonGame {
     if (action === 'rename') { this.renameEditor(); return; }
     if (action === 'flower-down' || action === 'flower-up') {
       if (editor.setClearCount((editor.room.clearCount ?? 0) + (action === 'flower-up' ? 1 : -1))) this.redrawEditor(true);
+      else if (editor.limit) this.refresh();
       return;
     }
     if (action === 'gate-type' || action === 'gate-down' || action === 'gate-up') {
@@ -493,6 +498,7 @@ class LagoonGame {
       const gate = action === 'gate-type' ? ((current?.gate ?? 0) + 1) % 5 as GateType | 0 : current?.gate;
       const count = (current?.requirement ?? 1) + (action === 'gate-up' ? 1 : action === 'gate-down' ? -1 : 0);
       if (gate !== undefined && editor.setPathGate(gate, count)) this.redrawEditor(true);
+      else if (editor.limit) this.refresh();
       return;
     }
     if (action === 'add' || action === 'map') {
@@ -500,7 +506,7 @@ class LagoonGame {
         if (editor.brush === '@locked') this.chooseTab('map');
         this.message = editor.brush === '@locked' ? screenCopy.added : screenCopy.roomAdded;
         this.redrawEditor(true);
-      }
+      } else if (editor.limit) this.refresh();
       return;
     }
     if (action === 'room-prev' || action === 'room-next' || action === 'world') {
@@ -549,7 +555,7 @@ class LagoonGame {
     else this.refresh();
   }
   private exportDraft(project: WorldDraft): void {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(project, null, 2) + '\n'], { type: 'application/json' }));
+    const url = URL.createObjectURL(new Blob([encodeDraft(project)], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;
     link.download = 'dafeiyu-world.json';
@@ -560,7 +566,7 @@ class LagoonGame {
     if (this.mode !== 'editor' || this.busy) return;
     this.busy = true;
     try {
-      if (file.size > 8 * 1024 * 1024) throw Error('Draft is too large');
+      if (file.size > levelLimits.draftBytes) { this.message = '工程文件超过 8 MiB'; return; }
       const draft: unknown = JSON.parse(await file.text());
       if (!isWorldDraft(draft)) throw Error('Invalid world draft');
       if (this.lifetime.signal.aborted || this.mode !== 'editor') return;
@@ -633,8 +639,8 @@ class LagoonGame {
           const length = this.homePage === 'main' ? 3 : this.homePage === 'overwrite' ? 2 : 4;
           const delta = move === 1 || move === 2 ? -1 : 1;
           do { this.homeIndex = (this.homeIndex + length + delta) % length; }
-          while (this.homePage === 'continue' && this.homeIndex < 3 && !this.slots[this.homeIndex] ||
-            this.homePage === 'main' && this.homeIndex === 1 && !this.slots.some(Boolean));
+          while (this.homePage === 'continue' && this.homeIndex < 3 && !this.hasSlot(this.homeIndex) ||
+            this.homePage === 'main' && this.homeIndex === 1 && !this.slots.some((_, i) => this.hasSlot(i)));
           this.refresh();
         }
         return;
@@ -958,6 +964,8 @@ class LagoonGame {
     return this.open(pack, intro ? first : pack.initial, { keepLibrary, intro });
   }
   private show(pack: LevelPack, { index, puzzle }: Room, parents: Room[], keepLibrary: boolean): void {
+    // Prepare the destination's bounded GPU resources before committing navigation.
+    this.scene?.setPuzzle(puzzle);
     const leaving = this.puzzle && pack === this.pack && (parents.length < this.parents.length ||
       (!isMap(this.puzzle.level) && isMap(puzzle.level)));
     if (pack !== this.pack && this.puzzle) this.parked.set(this.pack, { room: { index: this.index, puzzle: this.puzzle }, parents: [...this.parents] });
@@ -965,7 +973,12 @@ class LagoonGame {
     this.pending = undefined;
     this.paused = false;
     this.earnedPetal = undefined;
-    this.scene?.setPuzzle(puzzle);
+    if (this.mode === 'home') {
+      this.mode = 'play';
+      this.message = '';
+    }
+    this.scene?.setEditorCursor();
+    this.scene?.setHome(false);
     this.index = this.selected = index;
     this.pack = pack;
     this.puzzle = puzzle;

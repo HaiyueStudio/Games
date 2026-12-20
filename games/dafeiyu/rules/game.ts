@@ -61,11 +61,21 @@ export function initialState(level: BabaLevel): GameState {
       units.push({ x, y, name: 'cursor', type: -1, id: units.length, layer: 30, dir: 0 });
     }
   }
+  // Keep the first match at each layer and the last non-word fallback.
+  const carriers = new Map<string, { layers: Map<number, Unit>; last: Unit }>();
+  if (level.specials.some(special => special.data.startsWith('level,'))) for (const unit of units) {
+    if (isText(unit)) continue;
+    const key = unit.x + ',' + unit.y;
+    let cell = carriers.get(key);
+    if (!cell) carriers.set(key, cell = { layers: new Map(), last: unit });
+    if (!cell.layers.has(unit.layer)) cell.layers.set(unit.layer, unit);
+    cell.last = unit;
+  }
   for (const special of level.specials) {
     const [kind, target] = special.data.split(',');
     if (kind !== 'level' || !target) continue;
-    const candidates = units.filter(unit => unit.x === special.x && unit.y === special.y && !isText(unit));
-    const carrier = candidates.find(unit => unit.layer === special.z) ?? candidates.at(-1);
+    const cell = carriers.get(special.x + ',' + special.y);
+    const carrier = cell?.layers.get(special.z) ?? cell?.last;
     if (carrier) carrier.link = target.toLowerCase();
   }
   return addIsland(level, { units, nextId: units.length, turn: 0, won: false, waiting: false });
@@ -95,13 +105,19 @@ export function advance(level: BabaLevel, previous: GameState, input: Move,
   };
   const destroy = (units: ReadonlySet<Unit>, rules = context) => {
     if (!units.size) return;
-    state.units = state.units.filter(unit => !units.has(unit));
-    for (const unit of units) for (const target of rules.targets(unit, 'has', 0)) {
+    const deleted = new Set<Unit>();
+    state.units = state.units.filter(unit => {
+      if (!units.has(unit)) return true;
+      deleted.add(unit);
+      return false;
+    });
+    for (const unit of units) if (deleted.has(unit)) for (const target of rules.targets(unit, 'has', 0)) {
       spawn(target === 'text' ? textName(unit) : target, unit);
     }
     update();
   };
-  const walk = (actors: Movement[], mode: 'walk' | 'bounce' | 'shift' = 'walk'): void => {
+  const walk = (actors: Movement[], mode: 'walk' | 'bounce' | 'shift' = 'walk',
+    intended = new Map(actors.map(({ unit, dir }) => [unit, dir]))): Set<Unit> | undefined => {
     if (!actors.length) return;
     const shifting = mode === 'shift';
     // Evaluate movement conditions against the board at the start of each phase.
@@ -123,7 +139,8 @@ export function advance(level: BabaLevel, previous: GameState, input: Move,
     const moves = new Set<Unit>();
     const broken = new Set<Unit>();
     const removed = new Set<Unit>();
-    const intended = new Map(actors.map(({ unit, dir }) => [unit, dir]));
+    const canPull = phase.hasProperty('pull');
+    const canSwap = phase.hasProperty('swap');
     const moved = new Set<Unit>();
     const unitsById = shifting ? new Map(state.units.map(unit => [unit.id, unit])) : undefined;
     // Shift actors can enter cells another actor leaves in the same phase. A
@@ -136,7 +153,8 @@ export function advance(level: BabaLevel, previous: GameState, input: Move,
     const group = (unit: Unit, dir: Direction, allowPush: boolean, pulling = false): boolean => {
       if (moves.has(unit) || broken.has(unit)) return true;
       if (!canFace(unit, dir) || pulling && moved.has(unit)) return false;
-      if (moves.size >= 384) return false;
+      // Recursion advances one cell along a fixed axis (at most levelLimits.side).
+      // A wide stack increases the group size, never the recursion depth.
       const [dx, dy] = vectors[dir], x = unit.x + dx, y = unit.y + dy;
       if (!inBounds(x, y)) return false;
       moves.add(unit);
@@ -192,7 +210,7 @@ export function advance(level: BabaLevel, previous: GameState, input: Move,
       const [dx, dy] = vectors[dir];
       // Every moving member can pull from behind, including members being
       // pushed. A pulled member can itself push the object in its way.
-      for (const member of moves) {
+      if (canPull) for (const member of moves) {
         if (broken.has(member)) continue;
         for (const other of at(member.x - dx, member.y - dy)) {
           if (!moves.has(other) && !moved.has(other) && has(other, 'pull')) tryGroup(other, dir, true, true);
@@ -201,7 +219,7 @@ export function advance(level: BabaLevel, previous: GameState, input: Move,
       for (const member of broken) breakUnit(member);
       for (const member of [...moves].reverse()) {
         if (member.id < 0 || broken.has(member)) continue;
-        for (const other of [...obstacles(member.x + dx, member.y + dy)]) if (!moves.has(other) &&
+        if (canSwap) for (const other of [...obstacles(member.x + dx, member.y + dy)]) if (!moves.has(other) &&
           (has(member, 'swap') || has(other, 'swap'))) relocate(other, member.x, member.y);
         relocate(member, member.x + dx, member.y + dy);
         member.dir = dir;
@@ -241,6 +259,7 @@ export function advance(level: BabaLevel, previous: GameState, input: Move,
     }
     if (removed.size) destroy(removed, phase);
     else update();
+    return removed;
   };
 
   if (input !== 'wait') {
@@ -262,11 +281,38 @@ export function advance(level: BabaLevel, previous: GameState, input: Move,
     }
   }
   walk(automatically, 'bounce');
-  const shifted: Movement[] = [];
-  for (const source of state.units) if (context.has(source, 'shift')) for (const unit of context.at(source.x, source.y)) {
-    if (unit.id !== source.id && samePlane(context, unit, source)) shifted.push({ unit, dir: source.dir });
+  if (context.hasProperty('shift')) {
+    const shifted: Movement[] = [];
+    const intended = new Map<Unit, Direction>();
+    const groups = new Map<number, { first: Map<Direction, Unit | null>; last?: Unit; prior?: Unit }>();
+    for (const source of state.units) {
+      if (!context.has(source, 'shift')) continue;
+      const key = (source.y * level.width + source.x) * 2 + Number(context.has(source, 'float'));
+      let group = groups.get(key);
+      if (!group) groups.set(key, group = { first: new Map() });
+      if (group.last) group.prior = group.last;
+      group.last = source;
+      const first = group.first.get(source.dir);
+      if (first === undefined) {
+        group.first.set(source.dir, source);
+        for (const unit of context.at(source.x, source.y)) {
+          if (unit !== source && samePlane(context, unit, source)) shifted.push({ unit, dir: source.dir });
+        }
+      } else if (first) {
+        // Only the first conveyor missed its own direction on the first pass.
+        shifted.push({ unit: first, dir: source.dir });
+        group.first.set(source.dir, null);
+      }
+    }
+    // Movement attempts use first-source order, collision prediction uses the last other source.
+    for (const { last, prior } of groups.values()) if (last) {
+      for (const unit of context.at(last.x, last.y)) if (samePlane(context, unit, last)) {
+        const source = unit === last ? prior : last;
+        if (source) intended.set(unit, source.dir);
+      }
+    }
+    walk(shifted, 'shift', intended);
   }
-  walk(shifted, 'shift');
   movementRules = undefined;
   update();
 
@@ -328,24 +374,29 @@ export function advance(level: BabaLevel, previous: GameState, input: Move,
   if (facingChanged || teleported.size) update();
 
   // SHIFT moves its initial riders earlier in the turn and faces the riders it has now.
-  const shiftFacings: { unit: Unit; source: Unit }[] = [];
+  const shiftFacings = new Map<number, Unit>();
   for (const source of state.units) {
     if (!context.has(source, 'shift') || context.has(source, 'sleep')) continue;
-    for (const unit of context.at(source.x, source.y)) {
-      if (unit.id !== source.id && samePlane(context, unit, source)) shiftFacings.push({ unit, source });
-    }
+    const key = (source.y * level.width + source.x) * 2 + Number(context.has(source, 'float'));
+    if (!shiftFacings.has(key)) shiftFacings.set(key, source);
   }
-  for (const { unit, source } of shiftFacings) unit.dir = source.dir;
-  if (shiftFacings.length) update();
+  // The first source turns all later sources on its plane before they can turn riders.
+  const facings: Movement[] = [];
+  for (const source of shiftFacings.values()) for (const unit of context.at(source.x, source.y)) {
+    if (unit !== source && samePlane(context, unit, source)) facings.push({ unit, dir: source.dir });
+  }
+  for (const { unit, dir } of facings) unit.dir = dir;
+  if (facings.length) update();
 
-  const falls = state.units.flatMap(unit => {
+  let falls = state.units.flatMap(unit => {
     const dir = context.has(unit, 'fall') ? 3 : directionsFor(context, unit, 'fall')[0];
     return dir === undefined ? [] : [{ unit, dir } as { unit: Unit; dir: Direction }];
   });
   for (let i = 0; falls.length && i < Math.max(level.width, level.height); i++) {
     const before = falls.map(({ unit }) => [unit.x, unit.y]);
-    walk(falls);
+    const removed = walk(falls);
     if (falls.every(({ unit }, n) => unit.x === before[n]![0] && unit.y === before[n]![1])) break;
+    if (removed?.size) falls = falls.filter(({ unit }) => !removed.has(unit));
   }
   if (input !== 'wait') {
     let cursorMoved = false;

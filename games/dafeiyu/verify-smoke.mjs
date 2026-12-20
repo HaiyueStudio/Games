@@ -3,12 +3,13 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runChromeWebGpuFixture } from '../../../Engine/scripts/webgpu-gate/chrome-runner.mjs';
 import { installSceneRenderProbe } from './verification/render-probe.mjs';
+import { verifyCapacity } from './verification/capacity.mjs';
 
 const root = resolve(import.meta.dirname, '../..'), output = resolve(root, 'artifacts/dafeiyu/smoke');
 mkdirSync(output, { recursive: true });
 const gpuErrors = [];
 const result = await runChromeWebGpuFixture({
-  root, fixture: 'games/dafeiyu/index.html', query: { verify: 1, start: 'coral', autoplay: 1 }, timeoutMs: 60000,
+  root, fixture: 'games/dafeiyu/index.html', query: { verify: 1, start: 'coral', autoplay: 1 }, timeoutMs: 120000,
   disableDx12InfoCollection: true, visualCapture: { viewportWidth: 1000, viewportHeight: 680 },
   interact: async cdp => {
     cdp.on('Log.entryAdded', ({ entry }) => {
@@ -91,6 +92,8 @@ const result = await runChromeWebGpuFixture({
     const stats = await evaluate('({ render: sceneProbe.stats(), audio: __dafeiyu.audio })');
     const shot = await cdp.call('Page.captureScreenshot', { format: 'png' });
     writeFileSync(resolve(output, 'board.png'), Buffer.from(shot.result.data, 'base64'));
+    await verifyCapacity(evaluate, until, render);
+    checks.push('large grids, interleaved overflow draws, bounded unique labels and small-room recovery');
     await evaluate('sceneProbe.dispose()');
     await evaluate(`window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }))`);
     await until('__dafeiyu.audio.disposed && __dafeiyu.audio.voices === 0');

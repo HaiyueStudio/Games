@@ -57,6 +57,10 @@ function isGameState(state: unknown): state is GameState {
   for (const unit of state.units) {
     if (!isRecord(unit) || !isNonNegativeInteger(unit.id) || Number(unit.id) >= Number(state.nextId) || occupiedIds.has(Number(unit.id)) ||
         (unit.entrance !== undefined && !isName(unit.entrance)) ||
+        (unit.link !== undefined && !isName(unit.link)) ||
+        (unit.state !== undefined && !Number.isSafeInteger(unit.state)) ||
+        (unit.holder !== undefined && !isNonNegativeInteger(unit.holder)) ||
+        (unit.marker !== undefined && typeof unit.marker !== 'boolean') ||
         !isNonNegativeInteger(unit.x) || !isNonNegativeInteger(unit.y) || !isNonNegativeInteger(unit.dir) || Number(unit.dir) > 3 ||
         !Number.isSafeInteger(unit.type) || !Number.isSafeInteger(unit.layer) || typeof unit.name !== 'string' || unit.name.length > 128) return false;
     occupiedIds.add(Number(unit.id));

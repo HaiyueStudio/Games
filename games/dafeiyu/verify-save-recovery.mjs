@@ -59,10 +59,13 @@ const result = await runChromeWebGpuFixture({
     const installFaults = `(() => {
       const slotKey = ${JSON.stringify(slotKey)};
       const read = Storage.prototype.getItem, write = Storage.prototype.setItem, remove = Storage.prototype.removeItem;
-      window.saveFaults = { read: sessionStorage.getItem('save-read-fault') === '1', write: false, level: false, writes: 0, deletes: 0, levelRequests: 0 };
+      window.saveFaults = { read: sessionStorage.getItem('save-read-fault') === '1', write: false, level: false, readErrors: 0, writes: 0, deletes: 0, levelRequests: 0 };
       window.rawSave = () => read.call(localStorage, slotKey);
       Storage.prototype.getItem = function(key) {
-        if (this === localStorage && key === slotKey && saveFaults.read) throw new DOMException('Injected read failure', 'SecurityError');
+        if (this === localStorage && key === slotKey && saveFaults.read) {
+          saveFaults.readErrors++;
+          throw new DOMException('Injected read failure', 'SecurityError');
+        }
         return read.call(this, key);
       };
       Storage.prototype.setItem = function(key, value) {
@@ -119,7 +122,12 @@ const result = await runChromeWebGpuFixture({
     await cdp.call('Page.reload');
     await ready('!window.oldSavePage && window.__dafeiyu?.mode === "home" && __dafeiyu.unreadSlots.includes(0)');
     assert.equal(await evalJs('rawSave()'), durable);
-    await resume('存档 1 · 读取失败，请重试');
+    const readErrors = await evalJs('saveFaults.readErrors');
+    await key('ArrowDown'); await key('Enter');
+    await ready('__dafeiyu.hud.some(node => node.visible && node.text === "存档 1 · 读取失败，请重试")');
+    await key('ArrowDown'); await key('ArrowUp'); await key('Enter');
+    await ready(`saveFaults.readErrors > ${readErrors}`);
+    await ready('__dafeiyu.hud.some(node => node.visible && !node.disabled && node.text === "继续游戏")');
     await ready('__dafeiyu.mode === "home" && __dafeiyu.unreadSlots.includes(0)');
     assert.equal(await evalJs('rawSave()'), durable);
     assert.deepEqual(await evalJs('[saveFaults.writes, saveFaults.deletes]'), [0, 0]);
@@ -131,6 +139,22 @@ const result = await runChromeWebGpuFixture({
     await ready('__dafeiyu.mode === "play" && __dafeiyu.state.turn === 3 && !__dafeiyu.unreadSlots.length');
     assert.equal(await evalJs('JSON.stringify(__dafeiyu.state)'), dirty);
     checks.push('initial and repeated storage read failures preserve the slot and keep a usable retry entry');
+    await evalJs('saveFaults.write = true');
+    await click('tool-pause'); await click('pause-world');
+    await ready('__dafeiyu.current === "coral-bay" && !__dafeiyu.transition && __dafeiyu.saveErrors.includes(0)');
+    for (const width of [320, 360, 390, 412]) {
+      await cdp.call('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
+      await frame();
+      const hud = await evalJs('__dafeiyu.hud.filter(item => item.visible)');
+      const item = id => hud.find(node => node.id === id);
+      assert.equal(item('status').text, '进度保存失败，已保留待保存进度');
+      const next = item('next-room').rect;
+      assert.ok(next.x + next.width <= item('tool-undo').rect.x);
+      assert.ok(item('status').rect.y >= next.y + next.height);
+    }
+    await cdp.call('Emulation.clearDeviceMetricsOverride');
+    await evalJs('saveFaults.write = false');
+    checks.push('keyboard retries unread slots and narrow maps show the full write error without overlapping buttons');
     const payload = JSON.stringify({ status: 'passed', checks });
     await evalJs(`(() => { const node = document.createElement('pre'); node.id = 'result'; node.hidden = true;
       node.dataset.status = 'passed'; node.textContent = ${JSON.stringify(payload)}; document.body.append(node); })()`);

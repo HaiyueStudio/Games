@@ -190,10 +190,14 @@ export class LagoonHud {
     }
     this.put(this.bookButton, margin, margin, 58, button);
     const mapBook = !!this.data?.puzzle && isMap(this.data.puzzle.level) && !this.data.playtest;
-    this.put(this.nextButton, margin + (mapBook ? 64 : 0), margin, 76, button);
+    const nextX = margin + (mapBook ? 64 : 0);
+    const nextWidth = Math.min(76, Math.max(40, toolbar.x - nextX - gap));
+    this.put(this.nextButton, nextX, margin, nextWidth, button);
     const hasNext = !!this.data?.selectedLink || this.data?.puzzle?.state.won && this.data.canGoBack;
-    const statusOffset = (mapBook ? 64 : 0) + (hasNext ? 84 : 0);
-    this.put(this.status, margin + statusOffset, margin, Math.max(1, toolbar.x - margin - statusOffset - 9), button);
+    const statusX = nextX + (hasNext ? nextWidth + gap : 0);
+    const available = toolbar.x - statusX - gap;
+    if (available < 240) this.put(this.status, margin, margin + button + gap, width - margin * 2, button);
+    else this.put(this.status, statusX, margin, available, button);
     const cardWidth = Math.min(127, mapHud.width * .46);
     this.put(this.flowerPanel, mapHud.x, mapHud.y, cardWidth, button);
     this.put(this.petals, mapHud.x + 40, mapHud.y + 3, cardWidth - 44, 20);
@@ -317,7 +321,7 @@ export class LagoonHud {
     const data = this.data;
     const puzzle = data?.puzzle;
     const flower = puzzle?.flower;
-    const visible = !!data && !!flower && !data.library && !data.paused && !data.message;
+    const visible = !!data && !!flower && !data.library && !data.paused && !data.message && !data.busy;
     for (const node of [this.flowerPanel, this.flowerImage, this.petals, this.flowers]) node.setVisible(visible);
     this.petal.setVisible(false);
     if (!visible || !flower || !puzzle) return;

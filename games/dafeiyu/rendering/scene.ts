@@ -30,6 +30,10 @@ const walkSheets = [['whale', 'whale-walk/atlas.png'], ['luna', 'luna-walk/atlas
 const walkArt = new Map([['baba', 'whale'], ['cursor', 'whale'], ['keke', 'luna']]);
 const walkFrames = 4;
 const spritePixels = 160;
+const labelBudget = 16 * 1024 * 1024;
+const maxLabels = Math.floor(labelBudget / (spritePixels * spritePixels * 4));
+const fallbackTile = { type: -1, name: '?' };
+const fallbackId = tileId(fallbackTile, false);
 const stepTime = 160;
 const winTime = 1050;
 const defeatTime = 420;
@@ -271,6 +275,8 @@ export class LagoonScene extends System {
   private readonly batches: LagoonSpriteBatches;
   private readonly modeLoads = new Map<boolean, Promise<void>>();
   private readonly labelPages: { renderer: IndexedSpriteRenderer; ids: string[]; bytes: number }[] = [];
+  private grid: { level: Puzzle['level']; page: IndexedSpriteRenderer } | undefined;
+  private activeLabels = new Set<string>();
   private bundle: GPURenderBundle | undefined;
   private ruleBoxes: HTMLCanvasElement | undefined;
   private readonly planes = new Map<string, IndexedSpritePlaneDescriptor>();
@@ -386,6 +392,8 @@ export class LagoonScene extends System {
   }
 
   setPuzzle(puzzle: Puzzle, previous?: GameState): void {
+    this.prepareLabels(puzzle);
+    this.prepareGrid(puzzle.level);
     if (puzzle === this.puzzle && previous && puzzle.state.turn > previous.turn) {
       if (puzzle.defeated.length) {
         const byCell = new Map(this.defeats.map(burst => [burst.unit.y * puzzle.level.width + burst.unit.x, burst]));
@@ -428,25 +436,65 @@ export class LagoonScene extends System {
       }
       this.win = { elapsed: 0, points };
     }
-    const labels = new Map<string, IndexedSpritePlaneDescriptor>();
-    const missing: IndexedSpritePlaneDescriptor[] = [];
-    for (const unit of puzzle.state.units) {
-      if (!isText(unit) && (this.planes.has(unit.name) || alias(unit.name) || walkArt.has(unit.name) || ['tile', 'path'].includes(unit.name))) continue;
-      for (const lit of isText(unit) ? [false, true] : [false]) {
-        const id = tileId(unit, lit);
-        if (labels.has(id)) continue;
-        const existing = this.planes.get(id);
-        const label = existing ?? labelPlane(unit, lit, this.ruleBoxes!);
-        labels.set(id, label);
-        if (!existing) missing.push(label);
+    this.dirty = true;
+  }
+
+  // Large, immutable checkerboards need one sprite instead of up to 65,536 quads.
+  private prepareGrid(level: Puzzle['level']): void {
+    if (this.grid?.level === level) return;
+    const old = this.grid;
+    const { width, height, edges } = level;
+    if (!level.island && width * height > 4096) {
+      const size = Math.min(16, Math.floor(2048 / Math.max(width, height)));
+      const ctx = canvas(width * size, height * size);
+      ctx.fillStyle = '#345e72';
+      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        const odd = (x + y) % 2;
+        ctx.fillStyle = edges.has(y * width + x) ? (odd ? '#173f53' : '#1b4658') : (odd ? '#123047' : '#15364e');
+        ctx.fillRect(x * size, y * size, size - 1, size - 1);
+      }
+      this.grid = { level, page: this.addPlanes([plane('board/grid', ctx)]) };
+    } else {
+      this.grid = undefined;
+      this.planes.delete('board/grid');
+    }
+    if (old) this.batches.remove(old.page);
+  }
+
+  private prepareLabels(puzzle: Puzzle): void {
+    // Reserve space for a shared placeholder before allocating any canvases.
+    // Prefer readable rule words over unknown object codes.
+    const needed = new Map<string, { unit: LabelTile; lit: boolean }>();
+    collect: for (const words of [true, false]) {
+      for (const unit of puzzle.state.units) {
+        if (isText(unit) !== words) continue;
+        if (!words && (this.planes.has(unit.name) || alias(unit.name) || walkArt.has(unit.name) || ['tile', 'path'].includes(unit.name))) continue;
+        for (const lit of words ? [false, true] : [false]) {
+          const id = tileId(unit, lit);
+          if (needed.has(id)) continue;
+          if (needed.size >= maxLabels - 1) {
+            needed.set(fallbackId, { unit: fallbackTile, lit: false });
+            break collect;
+          }
+          needed.set(id, { unit, lit });
+        }
       }
     }
+    const labels = new Map<string, IndexedSpritePlaneDescriptor>();
+    const missing: IndexedSpritePlaneDescriptor[] = [];
+    for (const [id, { unit, lit }] of needed) {
+      const existing = this.planes.get(id);
+      const label = existing ?? labelPlane(unit, lit, this.ruleBoxes!);
+      labels.set(id, label);
+      if (!existing) missing.push(label);
+    }
     if (missing.length) this.addLabels(labels, missing);
-    this.dirty = true;
+    this.activeLabels = new Set(labels.keys());
   }
   private addLabels(active: Map<string, IndexedSpritePlaneDescriptor>, missing: IndexedSpritePlaneDescriptor[]): void {
     const bytes = this.labelPages.reduce((sum, page) => sum + page.bytes, 0) + missing.reduce((sum, plane) => sum + plane.pixels.byteLength, 0);
-    const compact = this.labelPages.length >= 8 || bytes > 16 * 1024 * 1024;
+    const compact = this.labelPages.length >= 8 || bytes > labelBudget;
     const planes = compact ? [...active.values()] : missing;
     const renderer = this.addPlanes(planes);
     if (compact) {
@@ -482,7 +530,9 @@ export class LagoonScene extends System {
     return true;
   }
   animationSnapshot() {
-    return { whales: this.cached.filter(draw => draw.spriteId.startsWith('whale/')).map(draw => draw.spriteId),
+    return { labels: this.activeLabels.size, placeholders: this.cached.filter(draw => draw.spriteId === fallbackId).length,
+      grid: this.cached.some(draw => draw.spriteId === 'board/grid'),
+      whales: this.cached.filter(draw => draw.spriteId.startsWith('whale/')).map(draw => draw.spriteId),
       lunas: this.cached.filter(draw => draw.spriteId.startsWith('luna/')).map(draw => draw.spriteId),
       ambient: { frame: this.ambientFrame, flags: this.ambientDraws.filter(draw => draw.spriteId === 'flag').length,
         water: this.ambientDraws.filter(draw => draw.spriteId === 'water').length,
@@ -548,7 +598,8 @@ export class LagoonScene extends System {
     if (island) paintIsland(puzzle, { x: originX, y: originY, cell }, add);
     else {
       rect(originX - 1, originY - 1, cols * cell + 2, rows * cell + 2, tint(0x345e72));
-      for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
+      if (this.grid) add('board/grid', { x: originX, y: originY, width: cols * cell, height: rows * cell });
+      else for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
         const x = originX + col * cell, y = originY + row * cell;
         const edge = edges.has(row * cols + col);
         const color = edge ? ((row + col) % 2 ? 0x173f53 : 0x1b4658) : ((row + col) % 2 ? 0x123047 : 0x15364e);
@@ -658,7 +709,8 @@ export class LagoonScene extends System {
       const lit = isText(unit) && puzzle.context.active.has(unit.id);
       // Keep the offset stack cue inside the same cell as the bottom word.
       const inset = isText(unit) ? Math.min(.13, count * .08) * cell : 0;
-      add(art || tileId(unit, lit), { x: x + inset, y, width: cell - inset, height: cell - inset },
+      const id = art || tileId(unit, lit);
+      add((art || this.activeLabels.has(id)) ? id : fallbackId, { x: x + inset, y, width: cell - inset, height: cell - inset },
         unit.name === 'level' && unit.state === 1 ? tint(0x8c9da7) : undefined);
     };
     for (const unit of this.orderedUnits) {
@@ -775,6 +827,8 @@ export class LagoonScene extends System {
     this.bundle = undefined;
     this.ruleBoxes = undefined;
     this.batches.dispose();
+    this.grid = undefined;
+    this.activeLabels.clear();
     this.planes.clear();
     this.previews.clear();
     this.modeLoads.clear();

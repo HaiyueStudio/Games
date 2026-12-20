@@ -14,6 +14,8 @@ interface Draw {
 export class LagoonSpriteBatches {
   private readonly owners = new Map<string, IndexedSpriteRenderer>();
   private readonly pages = new Set<IndexedSpriteRenderer>();
+  private readonly sources = new Map<IndexedSpriteRenderer, readonly IndexedSpritePlaneDescriptor[]>();
+  private readonly overflow = new Map<IndexedSpriteRenderer, IndexedSpriteRenderer[]>();
   private readonly prepared = new Map<IndexedSpriteRenderer, {
     commands: IndexedSpriteDrawCommand[]; draws: Draw[]; width: number; height: number;
   }>();
@@ -21,6 +23,13 @@ export class LagoonSpriteBatches {
   constructor(private readonly engine: IEngine, private readonly label: string) {}
 
   add(planes: readonly IndexedSpritePlaneDescriptor[]): IndexedSpriteRenderer {
+    const renderer = this.createPage(planes);
+    this.sources.set(renderer, planes);
+    for (const plane of planes) this.owners.set(plane.id, renderer);
+    return renderer;
+  }
+
+  private createPage(planes: readonly IndexedSpritePlaneDescriptor[]): IndexedSpriteRenderer {
     const renderer = new IndexedSpriteRenderer(this.engine.device, planes, [], {
       targetFormat: this.engine.format, sampleCount: this.engine.msaaSamples, label: this.label,
       limits: { ...DEFAULT_INDEXED_SPRITE_ATLAS_LIMITS, maxTextureDimension2D: Math.min(3072, this.engine.device.limits.maxTextureDimension2D) },
@@ -28,22 +37,52 @@ export class LagoonSpriteBatches {
     try { renderer.uploadAll(); }
     catch (error) { renderer.dispose(); throw error; }
     this.pages.add(renderer);
-    for (const plane of planes) this.owners.set(plane.id, renderer);
     return renderer;
   }
 
   remove(page: IndexedSpriteRenderer): void {
     for (const [id, owner] of this.owners) if (owner === page) this.owners.delete(id);
+    this.trimOverflow(page, 0);
+    this.sources.delete(page);
+    this.release(page);
+  }
+
+  private release(page: IndexedSpriteRenderer): void {
     this.pages.delete(page);
     this.prepared.delete(page);
     page.dispose();
   }
 
+  private trimOverflow(owner: IndexedSpriteRenderer, count: number): void {
+    const extra = this.overflow.get(owner);
+    if (!extra) return;
+    while (extra.length > count) this.release(extra.pop()!);
+    if (!extra.length) this.overflow.delete(owner);
+  }
+
+  // Each renderer owns one instance buffer. Reusing it for a second render()
+  // would overwrite the first range before its bundle is executed.
+  private extraPage(owner: IndexedSpriteRenderer, index: number): IndexedSpriteRenderer {
+    let extra = this.overflow.get(owner);
+    if (!extra) this.overflow.set(owner, extra = []);
+    if (!extra[index]) {
+      // The full-size backdrop is always the first command, never in an overflow range.
+      const planes = this.sources.get(owner)!.filter(plane => plane.id !== 'lagoon' && plane.id !== 'home');
+      extra.push(this.createPage(planes));
+    }
+    return extra[index]!;
+  }
+
   prepare(commands: readonly IndexedSpriteDrawCommand[], width: number, height: number): GPURenderBundle {
     const byPage = new Map<IndexedSpriteRenderer, { commands: IndexedSpriteDrawCommand[]; draws: Draw[]; nextDraw: number }>();
     const runs: { page: IndexedSpriteRenderer; start: number; end: number }[] = [];
+    const counts = new Map<IndexedSpriteRenderer, number>();
+    const limit = DEFAULT_INDEXED_SPRITE_ATLAS_LIMITS.maxDrawCommandsPerFrame;
     for (const command of commands) {
-      const page = this.owners.get(command.spriteId)!;
+      const owner = this.owners.get(command.spriteId)!;
+      const offset = counts.get(owner) ?? 0;
+      counts.set(owner, offset + 1);
+      const page = offset < limit ? owner : this.extraPage(owner, Math.floor(offset / limit) - 1);
       let batch = byPage.get(page);
       if (!batch) { batch = { commands: [], draws: [], nextDraw: 0 }; byPage.set(page, batch); }
       const index = batch.commands.length;
@@ -51,6 +90,9 @@ export class LagoonSpriteBatches {
       const previous = runs.at(-1);
       if (previous?.page === page) previous.end++;
       else runs.push({ page, start: index, end: index + 1 });
+    }
+    for (const owner of this.overflow.keys()) {
+      this.trimOverflow(owner, Math.max(0, Math.ceil((counts.get(owner) ?? 0) / limit) - 1));
     }
     for (const page of this.prepared.keys()) if (!byPage.has(page)) this.prepared.delete(page);
     // Upload once per atlas. Replay ranges in the original scene order so
@@ -104,6 +146,8 @@ export class LagoonSpriteBatches {
   dispose(): void {
     for (const page of this.pages) page.dispose();
     this.pages.clear();
+    this.sources.clear();
+    this.overflow.clear();
     this.owners.clear();
     this.prepared.clear();
   }

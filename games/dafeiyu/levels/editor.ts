@@ -54,6 +54,22 @@ export function newDraft(): WorldDraft {
   return { format: 'dafeiyu-world', version: 1, rooms: [world, room] };
 }
 
+export const encodeDraft = (project: WorldDraft): string => JSON.stringify(project);
+const utf8 = new TextEncoder();
+const jsonBytes = (value: unknown) => utf8.encode(JSON.stringify(value)).byteLength;
+
+// Unchanged rooms keep their identities across edits. Measure only the modified snapshot.
+function draftBytes(project: object, rooms: DraftRoom[], sizes: WeakMap<DraftRoom, number>): number {
+  let bytes = jsonBytes({ ...project, rooms: [] }) + Math.max(0, rooms.length - 1);
+  for (const room of rooms) {
+    let size = sizes.get(room);
+    if (size === undefined) sizes.set(room, size = jsonBytes(room));
+    bytes += size;
+    if (bytes > levelLimits.draftBytes) break;
+  }
+  return bytes;
+}
+
 export function isWorldDraft(value: unknown): value is WorldDraft {
   if (!record(value) || value.format !== 'dafeiyu-world' || value.version !== 1 || !Array.isArray(value.rooms) ||
     !numberIn(value.rooms.length, 1, 128)) return false;
@@ -64,7 +80,7 @@ export function isWorldDraft(value: unknown): value is WorldDraft {
       !numberIn(room.width, 7, 32) || !numberIn(room.height, 6, 24)) return false;
     const extent = { width: room.width, height: room.height };
     if (!inside(extent, room.spawn) || !Array.isArray(room.tiles) || room.tiles.length > levelLimits.editorTiles || !Array.isArray(room.links) ||
-      room.links.length > 128 || !Array.isArray(room.paths) || room.paths.length > room.width * room.height ||
+      room.links.length > levelLimits.editorLinks || !Array.isArray(room.paths) || room.paths.length > room.width * room.height ||
       (room.clearCount !== undefined && (!room.map || !numberIn(room.clearCount, 1, 127))) ||
       (!room.map && (room.links.length || room.paths.length))) return false;
     if (room.tiles.some(tile => !inside(extent, tile) || !catalog.has(tile.name) || tile.name === 'cursor' || tile.name === 'level' || !numberIn(tile.dir, 0, 3)) ||
@@ -75,7 +91,9 @@ export function isWorldDraft(value: unknown): value is WorldDraft {
     ids.add(room.id);
   }
   const [root] = value.rooms;
-  return root.id === 'world' && root.map && value.rooms.every(room => room.links.every((link: DraftLink) => link.target !== 'world' && link.target !== room.id && ids.has(link.target)));
+  return root.id === 'world' && root.map && value.rooms.every(room => room.links.every((link: DraftLink) =>
+    link.target !== 'world' && link.target !== room.id && ids.has(link.target))) &&
+    draftBytes(value, value.rooms, new WeakMap()) <= levelLimits.draftBytes;
 }
 
 export function levelFromDraft(room: DraftRoom): BabaLevel {
@@ -108,6 +126,8 @@ export class WorldEditor {
   facing: Direction = 0;
   target = 1;
   stacking = false;
+  limit: 'links' | 'bytes' | undefined;
+  private readonly sizes = new WeakMap<DraftRoom, number>();
   private readonly past: { project: WorldDraft; index: number }[] = [];
   constructor(project: WorldDraft) { this.project = project; }
   get room() { return this.project.rooms[this.index]!; }
@@ -129,8 +149,17 @@ export class WorldEditor {
   }
   private checkpoint(): void {
     this.past.push({ project: this.project, index: this.index });
-    if (this.past.length > 60) this.past.shift();
     this.project = { ...this.project, rooms: [...this.project.rooms] };
+  }
+  private commit(): boolean {
+    if (draftBytes(this.project, this.project.rooms, this.sizes) > levelLimits.draftBytes) {
+      this.project = this.past.pop()!.project;
+      this.limit = 'bytes';
+      return false;
+    }
+    this.limit = undefined;
+    if (this.past.length > 60) this.past.shift();
+    return true;
   }
   private editRoom(): DraftRoom {
     this.checkpoint();
@@ -148,7 +177,7 @@ export class WorldEditor {
     const count = this.project.rooms.length - 1;
     if (count <= 0) return;
     this.target = ((this.target - 1 + delta + count) % count) + 1;
-    if (this.target === this.index && count > 1) this.target = (this.target % count) + 1;
+    if (this.target === this.index && count > 1) this.target = ((this.target - 1 + Math.sign(delta) + count) % count) + 1;
   }
   moveCursor(dx: number, dy: number): void {
     this.cursor = { x: Math.max(1, Math.min(this.room.width - 2, this.cursor.x + dx)),
@@ -161,6 +190,7 @@ export class WorldEditor {
     let number = i;
     while (this.project.rooms.some(room => room.id === `room-${number}`)) number++;
     this.project.rooms.push(makeRoom('room-' + number, map ? `子地图 ${i}` : `第 ${i} 关`, map));
+    if (!this.commit()) return false;
     this.target = i;
     if (this.room.map) this.brush = '@locked';
     else this.select(i);
@@ -170,7 +200,7 @@ export class WorldEditor {
     title = title.trim().slice(0, 48);
     if (!title || title === this.room.title) return false;
     this.editRoom().title = title;
-    return true;
+    return this.commit();
   }
   resize(width: number, height: number): boolean {
     const room = this.room;
@@ -179,6 +209,7 @@ export class WorldEditor {
     if ([room.spawn, ...room.tiles, ...room.links, ...room.paths].some(cell => !inside(extent, cell))) return false;
     const edited = this.editRoom();
     edited.width = width; edited.height = height;
+    if (!this.commit()) return false;
     this.moveCursor(0, 0);
     return true;
   }
@@ -187,7 +218,7 @@ export class WorldEditor {
     const room = this.editRoom();
     if (value) room.clearCount = value;
     else delete room.clearCount;
-    return true;
+    return this.commit();
   }
   setPathGate(gate: 0 | GateType, requirement = 1): boolean {
     const selected = this.selectedPath;
@@ -197,17 +228,19 @@ export class WorldEditor {
     const path = this.editRoom().paths[index]!;
     if (gate) path.condition = { gate, requirement };
     else delete path.condition;
-    return true;
+    return this.commit();
   }
   undo(): boolean {
     const previous = this.past.pop();
     if (!previous) return false;
     this.project = previous.project;
+    this.limit = undefined;
     this.target = Math.max(1, Math.min(this.target, this.project.rooms.length - 1));
     this.select(previous.index);
     return true;
   }
   paint(at: Cell, brush = this.brush, multiple = this.stacking): boolean {
+    this.limit = undefined;
     const room = this.room;
     if (!inside(room, at)) return false;
     this.cursor = { ...at };
@@ -226,6 +259,10 @@ export class WorldEditor {
     } else if ((brush === '@link' || brush === '@locked') && room.map) {
       const target = this.project.rooms[this.target]?.id;
       if (!target || target === room.id || target === 'world') return false;
+      if (link < 0 && room.links.length >= levelLimits.editorLinks) {
+        this.limit = 'links';
+        return false;
+      }
       const unlocked = brush === '@link';
       if (room.links[link]?.target === target && room.links[link]?.unlocked === unlocked) return false;
       this.editRoom().links.splice(link >= 0 ? link : room.links.length, link >= 0 ? 1 : 0, { ...at, target, unlocked });
@@ -237,6 +274,6 @@ export class WorldEditor {
       if (!multiple && room.tiles.some(item => matches(item) && item.name === brush && item.dir === this.facing)) return false;
       this.editRoom().tiles.push({ ...at, name: brush, dir: this.facing });
     } else return false;
-    return true;
+    return this.commit();
   }
 }

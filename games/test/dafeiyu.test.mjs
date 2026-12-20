@@ -16,14 +16,14 @@ const { islandOverworld } = await import('../dafeiyu/levels/island.ts');
 const { Campaign } = await import('../dafeiyu/rules/campaign.ts');
 const { Puzzle } = await import('../dafeiyu/rules/game.ts');
 const { readRules, RuleComplexityError } = await import('../dafeiyu/rules/syntax.ts');
-const { WorldEditor, isWorldDraft, newDraft, packFromDraft } = await import('../dafeiyu/levels/editor.ts');
+const { WorldEditor, isWorldDraft, newDraft, packFromDraft, encodeDraft, makeRoom } = await import('../dafeiyu/levels/editor.ts');
 const { mapRoutes } = await import('../dafeiyu/rendering/map-routes.ts');
 const { LatestAutosave } = await import('../dafeiyu/app/autosave.ts');
 const { restoreRooms } = await import('../dafeiyu/app/restore.ts');
 const { RetryAudioAsset } = await import('../dafeiyu/audio/retry-asset.ts');
 const { levelLimits, LevelCapacityError } = await import('../dafeiyu/levels/limits.ts');
 const { slots } = await import('../dafeiyu/levels/catalog.ts');
-const { isOfficialProgress } = await import('../dafeiyu/rules/progress.ts');
+const { isOfficialProgress, isSlotProgress } = await import('../dafeiyu/rules/progress.ts');
 hook.deregister();
 
 const buffer = bytes => Uint8Array.from(bytes).buffer;
@@ -103,18 +103,95 @@ test('disposing pending audio prevents retries and late failure reporting', asyn
   assert.deepEqual(errors, []);
 });
 
-function denseRoom(counts) {
+function denseRoom(counts, sides = [], offsets = []) {
   const word = n => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
   const dword = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
   const code = slots.find(([, , name]) => name === 'baba')[1];
-  const layers = Buffer.concat([word(counts.length), ...counts.map(count => {
-    const grid = Buffer.alloc(128 * 128 * 2, 255);
-    for (let i = 0; i < count; i++) grid.writeUInt16LE(code, i * 2);
+  const layers = Buffer.concat([word(counts.length), ...counts.map((count, layer) => {
+    const side = sides[layer] ?? 128;
+    const grid = Buffer.alloc(side * side * 2, 255);
+    for (let i = 0; i < count; i++) grid.writeUInt16LE(code, (i + (offsets[layer] ?? 0)) * 2);
     const compressed = deflateSync(grid);
-    return Buffer.concat([dword(128), dword(128), Buffer.alloc(33), Buffer.from('MAIN'), dword(compressed.length), compressed]);
+    return Buffer.concat([dword(side), dword(side), Buffer.alloc(33), Buffer.from('MAIN'), dword(compressed.length), compressed]);
   })]);
   return buffer(Buffer.concat([Buffer.from('ACHTUNG!'), word(0x0105), Buffer.from('LAYR'), dword(layers.length), layers]));
 }
+
+test('padded layers cannot alias an out-of-bounds tile to the next row', async () => {
+  for (const offset of [8, 72]) {
+    await assert.rejects(readBabaLevel(denseRoom([0, 1], [7, 9], [0, offset]), '', 'bad'), /Invalid/);
+  }
+  const valid = await readBabaLevel(denseRoom([0, 1], [7, 9], [0, 10]), '', 'padded');
+  assert.equal(new Puzzle(valid).context.at(1, 1)[0].name, 'baba');
+});
+
+test('save validation checks optional map fields and admits old boards without them', async () => {
+  const draft = newDraft(), pack = packFromDraft(draft);
+  const state = new Puzzle(await pack.entries[0].read()).state;
+  const data = { active: 'coral', packs: { coral: { campaign: new Campaign(pack).progress(), rooms: [{ id: 'world', state }] } } };
+  const marker = state.units.find(u => u.marker);
+  assert.ok(isSlotProgress(data));
+  for (const [key, bad] of Object.entries({ link: 42, state: '2', marker: 1, holder: -1, entrance: [] })) {
+    const original = marker[key];
+    marker[key] = bad;
+    assert.equal(isSlotProgress(data), false, key);
+    marker[key] = original;
+  }
+  delete marker.entrance;
+  assert.ok(isSlotProgress(data));
+});
+
+test('full maps allow replacing a link but never record an invalid extra link', () => {
+  const editor = new WorldEditor(newDraft());
+  editor.resize(32, 24);
+  for (let i = 0; editor.room.links.length < levelLimits.editorLinks; i++) {
+    editor.paint({ x: 1 + i % 30, y: 1 + Math.floor(i / 30) }, '@link');
+  }
+  const full = editor.project;
+  assert.equal(editor.paint({ x: 28, y: 21 }, '@link'), false);
+  assert.equal(editor.limit, 'links');
+  assert.equal(editor.project, full);
+  assert.ok(editor.paint({ x: 1, y: 1 }, '@locked'));
+  assert.equal(editor.room.links.length, 128);
+  assert.ok(isWorldDraft(JSON.parse(encodeDraft(editor.project))));
+  assert.ok(editor.undo());
+  assert.equal(editor.project, full);
+  assert.ok(editor.undo());
+  assert.equal(editor.room.links.length, 127);
+});
+
+test('compact draft export round trips, and rejected growth preserves the last editable snapshot', () => {
+  const project = newDraft();
+  project.rooms.length = 1;
+  for (let i = 1; i <= 14; i++) {
+    const room = makeRoom('room-' + i, 'A', false);
+    room.tiles = Array(6000).fill({ x: 1, y: 1, name: 'box', dir: 0 });
+    project.rooms.push(room);
+  }
+  assert.ok(Buffer.byteLength(JSON.stringify(project, null, 2)) > levelLimits.draftBytes);
+  const compact = encodeDraft(project);
+  assert.ok(Buffer.byteLength(compact) < levelLimits.draftBytes);
+  assert.ok(isWorldDraft(JSON.parse(compact)));
+  // A future optional field also counts towards the exact UTF-8 boundary.
+  const padded = { ...newDraft(), note: '鱼' };
+  padded.note += 'x'.repeat(levelLimits.draftBytes - Buffer.byteLength(encodeDraft(padded)));
+  assert.ok(isWorldDraft(padded));
+  const editor = new WorldEditor(padded);
+  assert.equal(editor.paint({ x: 2, y: 1 }, 'box'), false);
+  assert.equal(editor.limit, 'bytes');
+  assert.equal(editor.project, padded);
+  assert.equal(editor.canUndo, false);
+  assert.equal(isWorldDraft({ ...padded, note: padded.note + 'a' }), false);
+});
+
+test('target navigation skips the current submap in the requested direction', () => {
+  const editor = new WorldEditor(newDraft());
+  editor.addRoom(true); editor.addRoom(false); editor.select(2);
+  for (const [delta, target] of [[-1, 1], [-1, 3], [1, 1], [1, 3]]) {
+    editor.selectTarget(delta);
+    assert.equal(editor.target, target);
+  }
+});
 
 test('small compressed and multilayer imports cannot expand past the shared unit budget', async () => {
   const tiny = denseRoom([16384]);
@@ -696,6 +773,53 @@ test('defeat reports only units it destroys at their impact cells and replays th
   assert.deepEqual(impacts(), []);
   puzzle.reset();
   assert.deepEqual(impacts(), []);
+});
+
+test('falling weak material triggers HAS once regardless of other fall distances and history', async () => {
+  const level = await movementBoard([[1, 1, 'rock is fall and weak'], [1, 2, 'rock has flag'], [1, 3, 'baba is fall']],
+    [['rock', 2, 11], ['baba', 4, 5]]);
+  for (const tiles of [level.tiles, level.tiles.toReversed(), level.tiles.filter(t => t.name !== 'baba')]) {
+    const puzzle = new Puzzle({ ...level, tiles });
+    const flags = () => puzzle.context.at(2, 11).filter(u => u.name === 'flag').length;
+    puzzle.move('wait');
+    assert.equal(flags(), 1);
+    puzzle.undo(); assert.equal(flags(), 0);
+    puzzle.redo(); assert.equal(flags(), 1);
+  }
+});
+
+test('wide push groups are bounded by board geometry, not the number of stacked members', async () => {
+  for (const n of [383, 384, 500]) {
+    const level = await movementBoard([[1, 1, 'baba is you'], [1, 2, 'rock is push']],
+      [['baba', 1, 5], ...Array.from({ length: n }, (_, i) => ['rock', 2 + Math.floor(i / 2), 5])]);
+    const puzzle = new Puzzle({ ...level, width: 256 });
+    puzzle.move(0);
+    assert.equal(puzzle.state.units.find(u => u.name === 'baba').x, 2);
+    puzzle.undo();
+    assert.equal(puzzle.context.at(1, 5)[0].name, 'baba');
+  }
+});
+
+test('dense shifts move once per rider, exclude self and preserve first successful direction', async () => {
+  for (const n of [1, 2, 750]) {
+    const level = await movementBoard([[1, 1, 'belt is shift']], Array(n).fill(['belt', 4, 5]));
+    const puzzle = new Puzzle(level);
+    puzzle.move('wait');
+    assert.equal(puzzle.context.at(n === 1 ? 4 : 5, 5).length, n);
+  }
+  const level = await movementBoard([[1, 1, 'belt is shift']], [['belt', 4, 5, 0], ['belt', 4, 5, 3], ['baba', 4, 5]]);
+  const puzzle = new Puzzle(level);
+  puzzle.move('wait');
+  assert.ok(puzzle.context.at(5, 5).some(u => u.name === 'baba'));
+  assert.equal(puzzle.context.at(4, 6).length, 1);
+});
+
+test('level specials prefer the first matching layer then the last non-text carrier', async () => {
+  const level = await movementBoard([], [['rock', 3, 5], ['rock', 3, 5], ['baba', 3, 5], ['text_is', 3, 5]]);
+  for (const tile of level.tiles) Object.assign(tile, level.catalog.get(tile.name));
+  const specials = [level.tiles[0].layer, 999].map((z, i) => ({ x: 3, y: 5, z, data: 'level,ROOM-' + i }));
+  const puzzle = new Puzzle({ ...level, specials });
+  assert.deepEqual(puzzle.state.units.map(u => u.link), ['room-0', undefined, 'room-1', undefined]);
 });
 
 test('a shift enters a cell vacated by a perpendicular shift and faces the arriving units', async () => {
