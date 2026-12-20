@@ -11,7 +11,8 @@ import { arrangeGroups, createPuzzle, isGroupPlaced, isPuzzleComplete, placedPie
 import { JigsawScene, project, unproject, type DeskView } from '../rendering/JigsawScene';
 import { createPieceTextures, loadImage } from '../rendering/images';
 import { JigsawHud, type Action } from '../ui/JigsawHud';
-import { createCrystalDeskTexture, loadJigsawArt, type JigsawArt } from '../ui/appearance';
+import { loadJigsawArt, type JigsawArt } from '../ui/appearance';
+import { CrystalLight } from '../rendering/CrystalLight';
 import { text, type JigsawLanguage, type JigsawSkin } from '../ui/i18n';
 import { JigsawAudio } from '../audio/JigsawAudio';
 import { JigsawBrowserAudio } from '../audio/browser';
@@ -48,7 +49,9 @@ export class JigsawGame {
   private readonly restorePointerCapture: () => void;
   private hud!: JigsawHud;
   private art!: JigsawArt;
-  private deskTextures!: Record<JigsawSkin, HTMLCanvasElement>;
+  private woodDesk!: HTMLCanvasElement;
+  private crystal?: CrystalLight;
+  private get deskTexture() { return this.skin === 'crystal' ? this.crystal!.desk : this.woodDesk; }
   private language: JigsawLanguage = 'zh-CN';
   private skin: JigsawSkin = 'wood';
   private scene: JigsawScene | null = null;
@@ -79,7 +82,7 @@ export class JigsawGame {
   async init(): Promise<void> {
     const [, art] = await Promise.all([this.engine.init(), loadJigsawArt(), this.audioBackend.load(this.lifetime.signal)]);
     if (this.disposed) return; this.art = art;
-    this.deskTextures = { wood: createWoodDeskTexture(art.wood), crystal: createCrystalDeskTexture() };
+    this.woodDesk = createWoodDeskTexture(art.wood);
     this.createHud();
     this.busy = true; this.hud.setBusy(true);
     this.bindInput(); this.observer.observe(this.canvas); this.resize();
@@ -95,7 +98,8 @@ export class JigsawGame {
       }
       this.video?.setPlaying(playing);
       this.hya?.update(e.detail.delta, playing);
-      this.atlas?.update(e.detail.delta, this.wallpaper, this.pointer, playing, this.video?.element, false, this.view, this.fusion.progress, this.hya?.texture, this.hya?.revision);
+      const relit = this.skin === 'crystal' && this.crystal!.update(e.detail.delta, playing, this.engine.displayWidth, this.engine.displayHeight);
+      this.atlas?.update(e.detail.delta, this.wallpaper, this.pointer, playing, this.video?.element, relit && this.scene?.puzzle.cutStyle === 'glass', this.view, this.fusion.progress, this.hya?.texture, this.hya?.revision);
       this.scene?.sync(this.view, this.selected, this.fusion.progress); this.scene?.draw(e.detail.time, e.detail.delta);
       this.hudWorld.update(e.detail.time, e.detail.delta);
     });
@@ -108,7 +112,7 @@ export class JigsawGame {
     ]);
     if (this.disposed) return;
     if (preferences) {
-      this.language = preferences.language ?? 'zh-CN'; this.skin = preferences.skin ?? 'wood';
+      this.language = preferences.language ?? 'zh-CN'; this.selectSkin(preferences.skin ?? 'wood');
       this.hud.setAppearance(this.language, this.skin); this.hud.setPuzzleOptions(preferences.rows, preferences.cols, preferences.allowRotation);
     }
     this.busy = false;
@@ -174,10 +178,15 @@ export class JigsawGame {
       const textures = await createPieceTextures(puzzle, image, () => !this.disposed && generation === this.generation, dynamic);
       if (this.disposed || generation !== this.generation) return;
       const fused = puzzle.cutStyle === 'glass' && (saved?.glassFused === true || isPuzzleComplete(puzzle));
-      if (dynamic) { nextAtlas = new WallpaperAtlas(this.engine, puzzle, textures, image, this.deskTextures[this.skin], nextHya?.texture); await nextAtlas.init(); nextAtlas.update(0, wallpaper, this.pointer, false, nextVideo?.element, true, this.view, fused ? 1 : 0, nextHya?.texture, nextHya?.revision); }
+      if (dynamic) {
+        nextAtlas = new WallpaperAtlas(this.engine, puzzle, textures, image, this.woodDesk, nextHya?.texture);
+        await nextAtlas.init();
+        if (this.skin === 'crystal') nextAtlas.setCrystal(this.crystal!.desk);
+        nextAtlas.update(0, wallpaper, this.pointer, false, nextVideo?.element, true, this.view, fused ? 1 : 0, nextHya?.texture, nextHya?.revision);
+      }
       if (this.disposed || generation !== this.generation) return;
-      const scene = new JigsawScene(this.engine, puzzle, textures, image, this.deskTextures[this.skin], nextAtlas);
-      scene.setAppearance(this.deskTextures[this.skin], this.skin === 'crystal');
+      const scene = new JigsawScene(this.engine, puzzle, textures, image, this.deskTexture, nextAtlas);
+      scene.setAppearance(this.deskTexture, this.skin === 'crystal');
       this.scene?.destroy(); this.hudWorld.destroy(); this.atlas?.destroy();
       if (this.video !== nextVideo) this.video?.destroy();
       if (this.hya !== nextHya) this.hya?.destroy();
@@ -231,10 +240,18 @@ export class JigsawGame {
       preview.setUv([0, 0, 1, 1]);
     }
   }
+  private selectSkin(skin: JigsawSkin): void {
+    if (skin === 'crystal' && !this.crystal) {
+      this.crystal = new CrystalLight(this.engine.device);
+      this.art.crystalLight = this.crystal.controls;
+      this.crystal.update(0, false, this.engine.displayWidth, this.engine.displayHeight);
+    }
+    this.skin = skin;
+  }
   private setAppearance(language: JigsawLanguage, skin: JigsawSkin): void {
-    this.cancelDrag(); this.language = language; this.skin = skin;
-    this.hud.setAppearance(language, skin); this.scene?.setAppearance(this.deskTextures[skin], skin === 'crystal');
-    this.atlas?.setDesk(this.deskTextures[skin]);
+    this.cancelDrag(); this.language = language; this.selectSkin(skin);
+    this.hud.setAppearance(language, skin); this.scene?.setAppearance(this.deskTexture, skin === 'crystal');
+    this.atlas?.setCrystal(skin === 'crystal' ? this.crystal!.desk : undefined);
     this.atlas?.update(0, this.wallpaper, this.pointer, false, this.video?.element, true, this.view, this.fusion.progress, this.hya?.texture);
     this.canvas.setAttribute('aria-label', text(language, 'title')); this.savePreferences(true);
   }
@@ -342,6 +359,7 @@ export class JigsawGame {
     const r = this.canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) * this.engine.displayWidth / r.width, y: (e.clientY - r.top) * this.engine.displayHeight / r.height };
   }
   private updatePointer(point: Point, down: boolean): void {
+    if (this.skin === 'crystal') this.crystal!.pointer(point.x / this.engine.displayWidth, point.y / this.engine.displayHeight);
     const { x, y, width, height } = this.view;
     if (point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height)
       this.pointer = { x: (point.x - x) / width, y: (point.y - y) / height };
@@ -405,14 +423,14 @@ export class JigsawGame {
     const p = this.scene?.puzzle;
     return { ready: !!p, busy: this.busy, importError: this.importError, saveStatus: this.saveStatus, moves: p?.moves, rows: p?.rows, cols: p?.cols, allowRotation: p?.allowRotation, cutStyle: p?.cutStyle, glassPattern: p?.glassPattern, impact: p?.impact, placed: p ? placedPieces(p) : 0, board: p ? { width: p.width, height: p.height, center: project({ x: 0, y: 0 }, this.view) } : null, wallpaper: { ...this.wallpaper }, motion: this.motion, atlas: this.atlas?.snapshot(), video: this.video ? { time: this.video.element.currentTime, paused: this.video.element.paused } : null, image: { width: this.image?.width, height: this.image?.height },
       audio: this.audio.snapshot(), saves: this.saves.snapshot(), hya: this.hya?.snapshot() ?? null, fusion: this.fusion.snapshot(), ui: { language: this.language, skin: this.skin, panel: this.hud.panel, title: text(this.language, 'title') },
-      art: { wood: this.art?.wood.naturalWidth > 0, crystal: this.art?.crystal.naturalWidth > 0, woodDesk: this.skin === 'wood' },
+      art: { wood: this.art?.wood.naturalWidth > 0, crystal: !!this.art?.crystalLight, woodDesk: this.skin === 'wood', lightFrames: this.crystal?.frames ?? 0 },
       view: structuredClone(this.view), selected: this.selected?.id ?? null, dragging: !!this.drag, complete: p ? isPuzzleComplete(p) : false,
       groups: p?.groups.map(g => ({ ...g, pieces: [...g.pieces] })), pieces: p?.pieces.map(piece => { const g = p.groups.find(g => g.pieces.includes(piece.id))!; return { ...piece, screen: project(pieceCenter(piece, g), this.view) }; }) };
   }
   destroy(): void {
     if (this.disposed) return;
     this.cancelDrag(); this.saveProgress(); this.disposed = true; this.generation++;
-    this.lifetime.abort(); this.hyaImports.destroy(); this.observer.disconnect(); this.unregisterSession?.(); this.audio.dispose(); this.scene?.destroy(); this.hudWorld.destroy(); this.atlas?.destroy(); this.video?.destroy(); this.hya?.destroy(); this.engine.destroy(); this.restorePointerCapture();
+    this.lifetime.abort(); this.hyaImports.destroy(); this.observer.disconnect(); this.unregisterSession?.(); this.audio.dispose(); this.scene?.destroy(); this.hudWorld.destroy(); this.atlas?.destroy(); this.video?.destroy(); this.hya?.destroy(); this.crystal?.destroy(); this.engine.destroy(); this.restorePointerCapture();
     void this.saves.flush().then(() => this.saveBackend.dispose()).catch(() => {});
   }
 }

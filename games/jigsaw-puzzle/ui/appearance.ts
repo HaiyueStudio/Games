@@ -1,21 +1,28 @@
 import type { GuiButton, GuiStyle } from '@haiyue/engine/gui';
-import { woodPanel } from './woodSkin';
+import { loadWoodUi, woodPanel } from './woodSkin';
 import { text, type JigsawLanguage, type JigsawSkin } from './i18n';
 type ControlTheme = NonNullable<NonNullable<ConstructorParameters<typeof GuiButton>[0]>['themeResource']>;
-export interface JigsawArt { wood: HTMLImageElement; crystal: HTMLImageElement }
+export interface JigsawArt { wood: HTMLImageElement; crystalLight?: GPUTexture }
 export const palette = (skin: JigsawSkin) => skin === 'wood'
   ? { text: '#fff0d2', muted: '#d4bc94', accent: '#f3c979', background: '#382015', surface: '#54301c', border: '#a37a49', hover: '#8a582e', active: '#b7833e', disabled: '#6f5136' }
-  : { text: '#213e65', muted: '#526e91', accent: '#8065c9', background: '#d9edf9', surface: '#edf6ff', border: '#9bb4dc', hover: '#c4e8fa', active: '#b5a3ed', disabled: '#b9c9df' };
-export const panelSkin = (art: JigsawArt, skin: JigsawSkin, ratio = 4): NonNullable<GuiStyle['nineSlice']> => woodPanel(art[skin], 0, ratio);
+  : { text: '#eefbff', muted: '#c1d6f8', accent: '#60edff', background: '#11274a', surface: '#18305a', border: '#73d4fa', hover: '#246391', active: '#4957ae', disabled: '#728bb1' };
+function slice(art: JigsawArt, skin: JigsawSkin, row: number): NonNullable<GuiStyle['nineSlice']> {
+  const source = art.crystalLight;
+  if (skin === 'wood' || !source) return woodPanel(art.wood, row === 4 ? 0 : row, row === 0 || row === 4 ? 4 : 5);
+  const height = source.height / 5;
+  return { source, sourceWidth: source.width, sourceHeight: height - 2,
+    uv: [0, (row * height + 1) / source.height, 1, (height - 2) / source.height],
+    cuts: [26, 22, 26, 22], pixelRatio: row === 4 ? 1.8 : 3, contentInsets: { left: 5, right: 5, top: 2, bottom: 2 } };
+}
+export const panelSkin = (art: JigsawArt, skin: JigsawSkin, card = false) => slice(art, skin, card ? 4 : 0);
 export function controlSkin(art: JigsawArt, skin: JigsawSkin, primary = false): ControlTheme {
   return { version: 1, subscribe: () => () => {}, resolve: (_type, state) => {
     const row = state.pressed ? 3 : primary || state.hover || state.focus ? 2 : 1;
-    return { nineSlice: woodPanel(art[skin], row), color: skin === 'crystal' ? '#243e67' : row === 2 ? '#39200c' : '#fff2d0', opacity: state.disabled ? .42 : 1 };
+    return { nineSlice: slice(art, skin, row), color: skin === 'crystal' ? '#10274c' : row === 2 ? '#39200c' : '#fff2d0', opacity: state.disabled ? .42 : 1 };
   } };
 }
 export async function loadJigsawArt(): Promise<JigsawArt> {
-  const load = async (name: string) => { const image = new Image(); image.src = `./assets/${name}-ui.png`; await image.decode(); return image; };
-  const [wood, crystal] = await Promise.all([load('wood'), load('crystal')]); return { wood, crystal };
+  return { wood: await loadWoodUi() };
 }
 const titles = new Map<string, HTMLCanvasElement>();
 /** Art lettering stays sharp and localizable; the original text is never baked into a generated image. */
@@ -47,15 +54,4 @@ export function iconArt(kind: 'menu' | 'settings', skin: JigsawSkin): HTMLCanvas
     ctx.beginPath(); ctx.arc(32, 32, 8, 0, Math.PI * 2); ctx.stroke();
   }
   icons.set(key, canvas); return canvas;
-}
-/** Static pearl glass tabletop; texture is prepared once and owned by the existing Engine scene. */
-export function createCrystalDeskTexture(): HTMLCanvasElement {
-  const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 768; const ctx = canvas.getContext('2d')!;
-  const gradient = ctx.createLinearGradient(0, 0, 1024, 768); gradient.addColorStop(0, '#e3f6fa'); gradient.addColorStop(.48, '#e1e3f6'); gradient.addColorStop(1, '#b7dce9'); ctx.fillStyle = gradient; ctx.fillRect(0, 0, 1024, 768);
-  for (const [x, y, r, color] of [[140, 120, 410, '#ffffffb3'], [880, 640, 500, '#c6b7ff65'], [760, 30, 300, '#b7ffff85']] as const) {
-    const glow = ctx.createRadialGradient(x, y, 0, x, y, r); glow.addColorStop(0, color); glow.addColorStop(1, '#ffffff00'); ctx.fillStyle = glow; ctx.fillRect(0, 0, 1024, 768);
-  }
-  ctx.lineWidth = 1.3;
-  for (let i = 0; i < 9; i++) { ctx.strokeStyle = i % 2 ? '#ffffff30' : '#8ca7d215'; ctx.beginPath(); ctx.moveTo(-200 + i * 180, 0); ctx.lineTo(250 + i * 180, 768); ctx.stroke(); }
-  return canvas;
 }

@@ -94,6 +94,12 @@ fn picture(sourceUV:vec2f)->vec3f {
    let red=textureSampleLevel(environment,linearSampler,deskUV+normal*edge*.0015,0).r;
    let blue=textureSampleLevel(environment,linearSampler,deskUV-normal*edge*.0015,0).b;
    color=vec3f(red,color.g,blue)*vec3f(.96,1.015,1.035);alpha=.12+edge*.68;
+   // A faint reflected sky keeps loose shards legible over the dark crystal desk.
+   if(u.desk.w>.5){
+    let sky=.65+.35*cos(dot(v.uv,vec2f(14.,-9.))+u.pointer.x*2.5);
+    color+=vec3f(.075,.24,.38)*sky+vec3f(.21,.48,.58)*sqrt(edge);
+    alpha=.27+edge*.65;
+   }
   }
   let light=normalize(vec2f(-.55,-.83));let fresnel=pow(edge,.75);
   let specular=fresnel*(.18+.65*pow(max(0.0,dot(normal,light)),3.0));

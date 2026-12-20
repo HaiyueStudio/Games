@@ -142,7 +142,7 @@ export class JigsawHud extends GameHud {
     const colors = palette(this.skin), regular = controlSkin(this.options.art, this.skin), primary = controlSkin(this.options.art, this.skin, true);
     Object.assign(this.root.theme.colors, { text: colors.text, textMuted: colors.muted, primary: colors.accent,
       background: colors.background, surface: colors.surface, border: colors.border, hover: colors.hover, active: colors.active, disabled: colors.disabled });
-    for (const panel of [this.top, this.bottom, this.card]) panel.setStyle({ nineSlice: panelSkin(this.options.art, this.skin), backgroundColor: colors.surface });
+    for (const panel of [this.top, this.bottom, this.card]) panel.setStyle({ nineSlice: panelSkin(this.options.art, this.skin, panel === this.card), backgroundColor: colors.surface });
     for (const button of this.buttons.values()) button.setThemeResource(button.themeControlType === 'JigsawPrimary' ? primary : regular);
     for (const select of this.selects) select.setThemeResource(regular);
     for (const checkbox of [this.parallax, this.particles]) checkbox.setStyle({ color: colors.text, borderColor: colors.border });

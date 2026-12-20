@@ -26,6 +26,7 @@ for(const type of ['keydown','keyup'])addEventListener(type,e=>window.__keys.pus
 if(typeof GPUDevice!=='undefined'){
  window.__previewTextures={created:0,live:0,peak:0,sizes:[]};
  window.__jigsawGpu={textures:{created:0,live:0,peak:0},buffers:{created:0,live:0,peak:0}};
+ window.__crystalTargets=[];
  const trackJigsaw=(resource,kind)=>{
   const stats=window.__jigsawGpu[kind];stats.created++;stats.live++;stats.peak=Math.max(stats.peak,stats.live);
   const destroy=resource.destroy.bind(resource);let destroyed=false;
@@ -36,6 +37,7 @@ if(typeof GPUDevice!=='undefined'){
  const createTexture=GPUDevice.prototype.createTexture;
  GPUDevice.prototype.createTexture=function(descriptor){
   const texture=createTexture.call(this,descriptor);
+  if(descriptor.label?.startsWith('Jigsaw crystal '))window.__crystalTargets.push(descriptor.label);
   if(descriptor.label==='Game OS card preview slot'){
    const stats=window.__previewTextures;stats.created++;stats.live++;stats.peak=Math.max(stats.peak,stats.live);stats.sizes.push([texture.width,texture.height]);
    const destroy=texture.destroy.bind(texture);let destroyed=false;
@@ -1808,9 +1810,12 @@ await run('jigsaw-wallpaper','games/jigsaw-puzzle/index.html',{gamepadVerify:1,s
   check(await evaluate('__jigsawGpu.textures.live===4 && __jigsawGpu.textures.peak<=8 && __jigsawGpu.buffers.live===2'),'glass owns one bounded environment texture and releases every previous atlas resource');
   const glassPositions=JSON.stringify(await evaluate('__jigsaw.groups')),textureAllocations=await evaluate('__jigsawGpu.textures.created');
   await controls.choose('skin','crystal');await controls.button('close-panel');
-  check(JSON.stringify(await evaluate('__jigsaw.groups'))===glassPositions && await evaluate('__jigsawGpu.textures.created')===textureAllocations,'switching glass to crystal preserves progress and reuses the refraction environment');
+  check(JSON.stringify(await evaluate('__jigsaw.groups'))===glassPositions && await evaluate('__jigsawGpu.textures.created-__crystalTargets.length')===textureAllocations,'switching glass to crystal preserves progress and reuses the refraction environment');
+  check(await evaluate('__crystalTargets.join(",")==="Jigsaw crystal desk,Jigsaw crystal controls" && __jigsawGpu.textures.live===6 && __jigsawGpu.buffers.live===3'),'crystal glass borrows the shared desk with only two lighting targets and one uniform');
   const crystalShot=await cdp.call('Page.captureScreenshot',{format:'png'});writeFileSync(resolve(output,'jigsaw-glass-crystal-ui.png'),Buffer.from(crystalShot.result.data,'base64'));
   await controls.choose('skin','wood');await controls.button('close-panel');
+  const inactiveLight=await evaluate('__jigsaw.art.lightFrames');await delay(220);
+  check(inactiveLight>0 && await evaluate('__jigsaw.art.lightFrames')===inactiveLight,'wood skin stops all crystal draws');
   const glass=await evaluate('__jigsaw'),fragment=glass.pieces[0],group=glass.groups.find(g=>g.pieces.includes(fragment.id));
   const anchor=fragment.polygon.reduce((p,v)=>({x:p.x+v.x/fragment.polygon.length,y:p.y+v.y/fragment.polygon.length}),{x:0,y:0});
   const start={x:glass.view.x+glass.view.width/2+(anchor.x+group.x-glass.view.center.x)*glass.view.scale,y:glass.view.y+glass.view.height/2+(anchor.y+group.y-glass.view.center.y)*glass.view.scale};
@@ -2247,6 +2252,31 @@ await run('jigsaw-ui','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:104
   const pixels=await capture('star-jigsaw-crystal');
   const desk=(await state()).view,offset=(Math.round(desk.y+10)*pixels.width+35)*4;
   check(pixels.data[offset+2]>pixels.data[offset],'crystal theme changes the actual tabletop to cool glass');
+  const lightFrames=await evaluate('__jigsaw.art.lightFrames');
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:90,y:425,button:'none',buttons:0});
+  await until('__jigsaw.art.lightFrames>'+lightFrames+'+6','animated crystal tabletop');
+  const lit=await capture('star-jigsaw-crystal-light');
+  const changed=(x,y,w,h)=>{
+    let count=0;
+    for(let j=y;j<y+h;j+=4)for(let i=x;i<x+w;i+=4){
+      const p=(j*lit.width+i)*4;
+      if(Math.abs(lit.data[p+1]-pixels.data[p+1])>4)count++;
+    }
+    return count;
+  };
+  check(changed(12,200,92,500)>100 && changed(260,5,300,60)>60 && changed(60,852,290,40)>40,'moving caustics reach the desk and both GUI rails');
+  await controls.button('motion');
+  const frozen=await evaluate('__jigsaw.art.lightFrames');await delay(250);
+  check(await evaluate('__jigsaw.art.lightFrames')===frozen,'pausing effects freezes crystal lighting');
+  await controls.button('motion');
+  await until('__jigsaw.art.lightFrames>'+frozen,'crystal resumes');
+  await cdp.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  await until('matchMedia("(prefers-reduced-motion: reduce)").matches','reduced motion');
+  const reduced=await evaluate('__jigsaw.art.lightFrames');await delay(250);
+  check(await evaluate('__jigsaw.art.lightFrames')===reduced,'reduced motion keeps the crystal skin still');
+  await cdp.call('Emulation.setEmulatedMedia',{features:[]});
+  await controls.choose('skin','wood');await controls.choose('skin','crystal');await controls.button('close-panel');
+  check(await evaluate('__crystalTargets.length===2') && await positions()===before,'repeated skin changes reuse the same lighting targets without moving pieces');
   await controls.open('menu');await capture('star-jigsaw-menu-crystal');await controls.button('continue');
   for(const [width,height] of [[390,844],[844,390],[320,640]]) {
     await cdp.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});await delay(200);

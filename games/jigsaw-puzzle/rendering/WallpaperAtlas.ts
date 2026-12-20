@@ -23,6 +23,8 @@ export class WallpaperAtlas {
   private readonly values = new Float32Array(92 + 146 * 4);
   private pipeline!: GPURenderPipeline;
   private group!: GPUBindGroup;
+  private crystalGroup?: GPUBindGroup;
+  private crystalActive = false;
   private time = 0;
   private lastFrame = -Infinity;
   private lastVideoTime = -1;
@@ -100,22 +102,24 @@ export class WallpaperAtlas {
     this.pipeline = await device.createRenderPipelineAsync({ label: 'Jigsaw wallpaper RTT', layout: 'auto',
       vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 24, attributes: [0, 1, 2].map(location => ({ shaderLocation: location, offset: location * 8, format: 'float32x2' as const })) }] },
       fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm-srgb' }] } });
-    this.group = device.createBindGroup({ layout: this.pipeline.getBindGroupLayout(0), entries: [
+    this.group = this.bindEnvironment(this.desk ?? this.media);
+  }
+  private bindEnvironment(texture: GPUTexture): GPUBindGroup {
+    const device = this.engine.device;
+    return device.createBindGroup({ layout: this.pipeline.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: this.uniform } }, { binding: 1, resource: device.createSampler({ minFilter: 'linear', magFilter: 'linear' }) },
       { binding: 2, resource: this.media.createView() }, { binding: 3, resource: this.mask.createView() },
-      { binding: 4, resource: (this.desk ?? this.media).createView() },
+      { binding: 4, resource: texture.createView() },
     ] });
   }
   uv(index: number): readonly [number, number, number, number] {
     const r = this.colorRegions[index]!; return [r.x / this.texture.width, r.y / this.texture.height, (r.x + r.width) / this.texture.width, (r.y + r.height) / this.texture.height];
   }
-  setDesk(image: HTMLCanvasElement): void {
-    this.deskImage = image;
+  setCrystal(texture?: GPUTexture): void {
     if (!this.desk || this.destroyed) return;
-    // Reuse the existing environment allocation when the UI skin changes.
-    const source = document.createElement('canvas'); source.width = this.desk.width; source.height = this.desk.height;
-    source.getContext('2d')!.drawImage(image, 0, 0, source.width, source.height);
-    this.engine.device.queue.copyExternalImageToTexture({ source }, { texture: this.desk }, [source.width, source.height]);
+    // The light owner outlives this atlas. Borrow its live view without a second upload.
+    if (texture) this.crystalGroup ??= this.bindEnvironment(texture);
+    this.crystalActive = !!texture;
   }
   update(delta: number, settings: WallpaperSettings, pointer: Point, playing: boolean, video?: HTMLVideoElement, force = false, view?: DeskView, fusion = 0, animation?: GPUTexture, sourceRevision?: number): void {
     if (this.destroyed) return;
@@ -133,7 +137,8 @@ export class WallpaperAtlas {
       set(88, this.puzzle.impact?.x ?? 0); set(89, this.puzzle.impact?.y ?? 0); set(90, fusion);
       const width = this.engine.displayWidth, height = this.engine.displayHeight, scale = Math.max(width / this.deskImage.width, height / this.deskImage.height);
       [view ? view.x + view.width / 2 : width / 2, view ? view.y + view.height / 2 : height / 2, view?.scale ?? 1, 1,
-        view?.center.x ?? 0, view?.center.y ?? 0, width, height, this.deskImage.width * scale, this.deskImage.height * scale, this.puzzle.pieces.length, 0].forEach((value, i) => set(76 + i, value));
+        view?.center.x ?? 0, view?.center.y ?? 0, width, height, this.crystalActive ? width : this.deskImage.width * scale,
+        this.crystalActive ? height : this.deskImage.height * scale, this.puzzle.pieces.length, +this.crystalActive].forEach((value, i) => set(76 + i, value));
     }
     const sourceChanged = sourceRevision !== undefined && sourceRevision !== this.sourceRevision;
     // Glass glints use pointer.x even without parallax. A still photo has no independent clock.
@@ -163,7 +168,7 @@ export class WallpaperAtlas {
     device.queue.writeBuffer(this.uniform, 0, this.values);
     const encoder = device.createCommandEncoder({ label: 'Jigsaw wallpaper frame' });
     const pass = encoder.beginRenderPass({ colorAttachments: [{ view: this.texture.createView(), clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }] });
-    pass.setPipeline(this.pipeline); pass.setBindGroup(0, this.group); pass.setVertexBuffer(0, this.vertices);
+    pass.setPipeline(this.pipeline); pass.setBindGroup(0, this.crystalActive ? this.crystalGroup! : this.group); pass.setVertexBuffer(0, this.vertices);
     this.fused = this.puzzle.cutStyle === 'glass' && fusion >= 1;
     if (this.fused) pass.draw(12, 1, this.puzzle.pieces.length * 6);
     else {

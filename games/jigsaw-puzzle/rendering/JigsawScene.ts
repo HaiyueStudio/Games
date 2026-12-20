@@ -29,7 +29,7 @@ export class JigsawScene {
   private readonly animatedGuide: boolean;
   private readonly pane: { transform: CartesianTransform3D; material: BasicMaterial } | undefined;
   private readonly hitContext = document.createElement('canvas').getContext('2d')!;
-  constructor(private readonly engine: HaiyueEngine, readonly puzzle: Puzzle, private readonly textures: PieceTexture[], image: HTMLCanvasElement, private deskTexture: HTMLCanvasElement, atlas?: WallpaperAtlas) {
+  constructor(private readonly engine: HaiyueEngine, readonly puzzle: Puzzle, private readonly textures: PieceTexture[], image: HTMLCanvasElement, private deskTexture: HTMLCanvasElement | GPUTexture, atlas?: WallpaperAtlas) {
     const cameraEntity = new Entity('Jigsaw orthographic camera').addComponent(this.camera).addComponent(new CartesianTransform3D({ position: [0, 0, 1000] }));
     this.world.addEntity(cameraEntity);
     const render = new Render3DSystem(engine, cameraEntity, { loadOp: 'clear', toneMapping: 'none' }); render.transparentSort = true;
@@ -72,7 +72,7 @@ export class JigsawScene {
     const integration = new RenderIntegration(engine, { label: 'Jigsaw.render' });
     this.world.addRuntimeIntegration(integration); integration.registerAll(this.world, () => ({ pass: 'shared' }));
   }
-  setAppearance(texture: HTMLCanvasElement, crystal: boolean): void {
+  setAppearance(texture: HTMLCanvasElement | GPUTexture, crystal: boolean): void {
     this.deskTexture = texture; this.tableMaterial.texture = texture;
     this.boardMaterial.color = this.puzzle.cutStyle === 'glass' ? [1, 1, 1, 1]
       : crystal ? [.75, .9, 1, this.animatedGuide ? .112 : .8] : [1, 1, 1, this.animatedGuide ? .14 : 1];
@@ -87,7 +87,9 @@ export class JigsawScene {
     this.camera.orthoLeft = -width / 2; this.camera.orthoRight = width / 2; this.camera.orthoTop = height / 2; this.camera.orthoBottom = -height / 2;
     // Cover the viewport without stretching the grain. The tabletop stays still while pieces pan/zoom.
     const tableScale = Math.max(width / this.deskTexture.width, height / this.deskTexture.height);
-    this.table.setPosition(0, 0, -20); this.table.setScale(this.deskTexture.width * tableScale, this.deskTexture.height * tableScale, 1);
+    this.table.setPosition(0, 0, -20);
+    if (this.deskTexture instanceof HTMLCanvasElement) this.table.setScale(this.deskTexture.width * tableScale, this.deskTexture.height * tableScale, 1);
+    else this.table.setScale(width, height, 1);
     const place = (transform: CartesianTransform3D, point: Point, angle: number, z: number) => {
       const p = project(point, view); transform.setPosition(p.x - width / 2, height / 2 - p.y, z);
       transform.setRotation(0, 0, -angle * Math.PI / 2); transform.setScale(view.scale, view.scale, 1);
