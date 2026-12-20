@@ -1,5 +1,5 @@
 import type { ParsedAnimation } from '@haiyue/animation-spec';
-import { feedbackBuffers, type PuzzleShader, type ShaderStage } from './hyaShader';
+import { boundTextures, feedbackBuffers, type PuzzleShader, type ShaderStage } from './hyaShader';
 
 interface Stage {
   pipeline: GPURenderPipeline;
@@ -21,6 +21,7 @@ export class PuzzleShaderPass {
   private empty!: GPUBindGroup;
   private destroyed = false;
   private lastTime = -1;
+  private lastCycle = 0;
   private pressed = false;
   private pointerDirty = false;
   private frame = 0;
@@ -41,7 +42,7 @@ export class PuzzleShaderPass {
 
   private async loadImages(shader: PuzzleShader, resources: ParsedAnimation['resources'], budget: number) {
     const byResource = new Map<string, Picture>(), images = new Map<string, Picture>();
-    for (const texture of shader.textures) {
+    for (const texture of boundTextures(shader)) {
       const id = texture.resources[0];
       let image = byResource.get(id);
       if (!image) {
@@ -150,9 +151,10 @@ export class PuzzleShaderPass {
     this.clock[11] = -Math.abs(this.clock[11]!);
   }
 
-  apply(time: number): void {
-    if (this.destroyed || !this.stages.length || time === this.lastTime) return;
-    const reset = this.lastTime < 0 || time < this.lastTime;
+  apply(time: number, elapsedMs = 0, duration = 0): void {
+    const cycle = duration > 0 ? Math.floor(elapsedMs / (duration * 1000)) : 0;
+    if (this.destroyed || !this.stages.length || (cycle === this.lastCycle && time === this.lastTime)) return;
+    const reset = cycle !== this.lastCycle || this.lastTime < 0 || time < this.lastTime;
     if (reset) this.frame = 0;
     const delta = reset ? 0 : Math.min(.1, time - this.lastTime);
     this.clock.set([time, delta, this.frame, delta ? 1 / delta : 0, 44100], 3);
@@ -178,7 +180,7 @@ export class PuzzleShaderPass {
     // Even a click or final drag movement between frames gets one pressed frame.
     if (this.pointerDirty && !this.pressed) this.releasePointer();
     this.pointerDirty = false;
-    this.frame++; this.lastTime = time;
+    this.frame++; this.lastTime = time; this.lastCycle = cycle;
   }
 
   destroy(): void {

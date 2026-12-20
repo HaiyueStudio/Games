@@ -1,13 +1,14 @@
 import type { HaiyueEngine, World } from '@haiyue/engine';
 import { GuiButton, GuiCheckbox, GuiElement, GuiImage, GuiLabel, GuiSelect, type GuiRect } from '@haiyue/engine/gui';
 import { GameHud } from '../../shared/ui/GameHud';
-import type { AutoSaveStatus } from '../../save/SingleSlotGameSave';
+import type { JigsawSaveStatus } from '../save/JigsawSave';
 import { controlSkin, iconArt, palette, panelSkin, titleArt, type JigsawArt } from './appearance';
 import { JIGSAW_CHARS, messages, text, type JigsawLanguage, type JigsawSkin, type MessageKey } from './i18n';
+import type { SphereCount, SphereState } from '../rules/sphere';
 import type { CutStyle } from '../rules/model';
 import { defaultWallpaper, type Effect, type WallpaperSettings } from '../media/settings';
 export type Action = 'upload' | 'restart' | 'preview' | 'left' | 'right' | 'scatter' | 'minus' | 'fit' | 'plus' | 'export' | 'motion' | 'effects';
-type Panel = 'menu' | 'settings' | 'media' | null;
+type Panel = 'setup' | 'menu' | 'settings' | 'media' | null;
 interface HudOptions {
   art: JigsawArt; language: JigsawLanguage; skin: JigsawSkin;
   action: (action: Action) => void; uiClick: () => void; panelOpened: () => void;
@@ -18,6 +19,8 @@ export class JigsawHud extends GameHud {
   readonly rows: GuiSelect<number>;
   readonly cols: GuiSelect<number>;
   readonly mode: GuiSelect<'fixed' | 'rotate'>;
+  readonly sphereCount: GuiSelect<SphereCount>;
+  readonly guidance: GuiSelect<boolean>;
   readonly cut: GuiSelect<CutStyle>;
   readonly effect: GuiSelect<Effect>;
   readonly speed: GuiSelect<number>;
@@ -37,6 +40,9 @@ export class JigsawHud extends GameHud {
   private readonly slots = new Map<GuiElement, GuiRect>();
   private readonly labels = new Map<GuiLabel, MessageKey>();
   private readonly buttonLabels = new Map<GuiButton, string>();
+  private readonly setupNodes: GuiElement[] = [];
+  private readonly flatNodes: GuiElement[] = [];
+  private readonly sphereNodes: GuiElement[] = [];
   private readonly menuNodes: GuiElement[] = [];
   private readonly settingsNodes: GuiElement[] = [];
   private readonly mediaNodes: GuiElement[] = [];
@@ -73,15 +79,26 @@ export class JigsawHud extends GameHud {
     this.card = this.add(new GuiElement({ id: 'modal-card', visible: false }));
     this.panelTitle = this.makeLabel('panel-title', '', 21);
     this.makeButton('close-panel', '×', () => this.closePanel());
-    this.menuNodes.push(this.makeButton('continue', 'continue', () => this.closePanel(), true), this.makeButton('restart', 'restart', () => options.action('restart'), true));
+    this.menuNodes.push(this.makeButton('continue', 'continue', () => this.closePanel(), true), this.makeButton('new-game', 'restart', () => this.openPanel('setup'), true));
     const field = (id: string, key: MessageKey, nodes: GuiElement[]) => { const label = this.makeLabel(id, key, 13); nodes.push(label); };
-    field('dimensions-label', 'dimensions', this.menuNodes); field('rows-label', 'rows', this.menuNodes); field('cols-label', 'cols', this.menuNodes);
+    field('cut-label', 'cutting', this.setupNodes);
+    this.cut = this.add(new GuiSelect<CutStyle>({ id:'cut', value:'classic', optionHeight:30, maxVisibleOptions:3, onClick:options.uiClick,
+      onChange: () => this.updatePanelVisibility() }));
+    this.setupNodes.push(this.cut, this.makeButton('back','back',()=>this.openPanel('menu')),
+      this.makeButton('restart','start',()=>options.action('restart'),true));
+    field('rows-label', 'rows', this.flatNodes); field('cols-label', 'cols', this.flatNodes);
     const select = (id: string, initial: number) => this.add(new GuiSelect({ id, value: initial,
       options: Array.from({ length: 12 }, (_, i) => ({ value: i + 1, label: String(i + 1) })), optionHeight: 26, maxVisibleOptions: 4, onClick: options.uiClick }));
-    this.rows = select('rows', 4); this.cols = select('cols', 5); this.menuNodes.push(this.rows, this.cols);
-    field('mode-label', 'mode', this.menuNodes);
+    this.rows = select('rows', 4); this.cols = select('cols', 5); this.flatNodes.push(this.rows, this.cols);
+    field('mode-label', 'mode', this.flatNodes);
     this.mode = this.add(new GuiSelect<'fixed' | 'rotate'>({ id: 'mode', value: 'fixed', optionHeight: 28, maxVisibleOptions: 2, onClick: options.uiClick }));
-    this.menuNodes.push(this.mode, this.makeButton('upload', 'upload', () => options.action('upload')), this.makeButton('media', 'media', () => this.openPanel('media')), this.makeLabel('new-hint', 'newHint', 11));
+    this.flatNodes.push(this.mode, this.makeLabel('new-hint', 'newHint', 11));
+    field('sphere-count-label', 'pieceCount', this.sphereNodes);
+    field('guidance-label', 'guidance', this.sphereNodes);
+    this.sphereCount = this.add(new GuiSelect<SphereCount>({id:'sphere-count',value:32,optionHeight:30,maxVisibleOptions:3,onClick:options.uiClick}));
+    this.guidance = this.add(new GuiSelect<boolean>({id:'guidance',value:true,optionHeight:30,maxVisibleOptions:2,onClick:options.uiClick}));
+    this.sphereNodes.push(this.sphereCount, this.guidance, this.makeLabel('sphere-hint','sphereHint',11));
+    this.menuNodes.push(this.makeButton('upload', 'upload', () => options.action('upload')), this.makeButton('media', 'media', () => this.openPanel('media')));
     field('language-label', 'language', this.settingsNodes);
     this.languageSelect = this.add(new GuiSelect<JigsawLanguage>({ id: 'language', value: this.language, optionHeight: 28, maxVisibleOptions: 3,
       options: [{ value: 'zh-CN', label: '简体中文' }, { value: 'en-US', label: 'English' }, { value: 'ja-JP', label: '日本語' }],
@@ -91,15 +108,14 @@ export class JigsawHud extends GameHud {
       onClick: options.uiClick, onChange: value => options.preferencesChanged(this.language, value) }));
     this.settingsNodes.push(this.languageSelect, this.skinSelect);
     const mediaSelect = <T>(id: string, value: T, changed?: () => void) => this.add(new GuiSelect<T>({ id, value, optionHeight: 28, maxVisibleOptions: 4, onClick: options.uiClick, ...(changed ? { onChange: changed } : {}) }));
-    field('cut-label', 'cutting', this.mediaNodes); field('effect-label', 'effectLabel', this.mediaNodes);
+    field('effect-label', 'effectLabel', this.mediaNodes);
     field('speed-label', 'speedLabel', this.mediaNodes); field('intensity-label', 'intensityLabel', this.mediaNodes);
-    this.cut = mediaSelect<CutStyle>('cut', 'classic');
     this.effect = mediaSelect<Effect>('effect', 'none', () => options.action('effects'));
     this.speed = mediaSelect('speed', 1, () => options.action('effects'));
     this.intensity = mediaSelect('intensity', .65, () => options.action('effects'));
     this.parallax = this.add(new GuiCheckbox({ id: 'parallax', onClick: options.uiClick, onChange: () => options.action('effects') }));
     this.particles = this.add(new GuiCheckbox({ id: 'particles', onClick: options.uiClick, onChange: () => options.action('effects') }));
-    this.mediaNodes.push(this.cut, this.effect, this.speed, this.intensity, this.parallax, this.particles,
+    this.mediaNodes.push(this.effect, this.speed, this.intensity, this.parallax, this.particles,
       this.makeButton('motion', 'motionPause', () => options.action('motion')), this.makeButton('export', 'export', () => options.action('export')));
     this.notice = this.makeLabel('notice', '', 13); this.notice.setVisible(false);
     this.applyLanguage(); this.applySkin(); this.updatePanelVisibility();
@@ -126,7 +142,9 @@ export class JigsawHud extends GameHud {
     for (const [button, key] of this.buttonLabels) button.setText(key in messages[this.language] ? text(this.language, key as MessageKey) : key);
     this.mode.options = [{ value: 'fixed', label: text(this.language, 'fixed') }, { value: 'rotate', label: text(this.language, 'rotate') }];
     this.skinSelect.options = [{ value: 'wood', label: text(this.language, 'wood') }, { value: 'crystal', label: text(this.language, 'crystal') }];
-    this.cut.options = [{ value: 'classic', label: text(this.language, 'classic') }, { value: 'glass', label: text(this.language, 'glass') }];
+    this.cut.options = [{ value: 'classic', label: text(this.language, 'classic') }, { value: 'glass', label: text(this.language, 'glass') }, { value:'sphere',label:text(this.language,'sphere') }];
+    this.sphereCount.options = ([32,42,92] as const).map(value => ({value,label: value+' '+text(this.language,'pieces')}));
+    this.guidance.options = [{value:true,label:text(this.language,'guided')},{value:false,label:text(this.language,'manual')}];
     this.effect.options = (['none', 'aurora', 'liquid', 'prism'] as const).map(value => ({ value, label: text(this.language, value) }));
     this.speed.options = [.4, 1, 2].map((value, index) => ({ value, label: text(this.language, (['slow', 'normalSpeed', 'fast'] as const)[index]!) }));
     this.intensity.options = [.3, .65, 1].map((value, index) => ({ value, label: text(this.language, (['soft', 'normalEffect', 'strong'] as const)[index]!) }));
@@ -155,9 +173,15 @@ export class JigsawHud extends GameHud {
     this.title.setSource(titleArt(this.language, this.skin)); this.root.root.markDirty();
   }
   setAppearance(language: JigsawLanguage, skin: JigsawSkin): void { this.language = language; this.skin = skin; this.applyLanguage(); this.applySkin(); this.resize(this.viewport.width, this.viewport.height); }
+  puzzleOptions() {
+    return { rows: this.rows.value ?? 4, cols: this.cols.value ?? 5, allowRotation: this.allowRotation, cutStyle: this.cut.value ?? 'classic', count: this.sphereCount.value ?? 32, guided: this.guidance.value ?? true };
+  }
+  setSphereOptions(state: Pick<SphereState,'count'|'guided'>) {
+    this.sphereCount.setValue(state.count); this.guidance.setValue(state.guided);
+  }
   setPuzzleOptions(rows: number, cols: number, allowRotation: boolean): void { this.rows.setValue(rows); this.cols.setValue(cols); this.mode.setValue(allowRotation ? 'rotate' : 'fixed'); }
   get allowRotation(): boolean { return this.mode.value === 'rotate'; }
-  get selects() { return [this.rows, this.cols, this.mode, this.languageSelect, this.skinSelect, this.cut, this.effect, this.speed, this.intensity]; }
+  get selects() { return [this.rows, this.cols, this.mode, this.sphereCount, this.guidance, this.languageSelect, this.skinSelect, this.cut, this.effect, this.speed, this.intensity]; }
   setMotion(playing: boolean): void { this.motion = playing; this.buttons.get('motion')!.setText(text(this.language, playing ? 'motionPause' : 'motionPlay')); }
   wallpaper(): WallpaperSettings { return { effect: this.effect.value ?? 'none', parallax: this.parallax.checked, particles: this.particles.checked, speed: this.speed.value ?? 1, intensity: this.intensity.value ?? .65 }; }
   private ensureWallpaperOptions(speed: number, intensity: number): void {
@@ -181,6 +205,9 @@ export class JigsawHud extends GameHud {
   closePanel(): void { this.panel = null; this.updatePanelVisibility(); }
   private updatePanelVisibility(): void {
     for (const select of this.selects) select.setOpen(false);
+    for (const node of this.setupNodes) node.setVisible(this.panel === 'setup');
+    for (const node of this.flatNodes) node.setVisible(this.panel === 'setup' && this.cut.value !== 'sphere');
+    for (const node of this.sphereNodes) node.setVisible(this.panel === 'setup' && this.cut.value === 'sphere');
     for (const node of this.menuNodes) node.setVisible(this.panel === 'menu');
     for (const node of this.settingsNodes) node.setVisible(this.panel === 'settings');
     for (const node of this.mediaNodes) node.setVisible(this.panel === 'media');
@@ -208,33 +235,44 @@ export class JigsawHud extends GameHud {
     // GuiImage fits the actual source (including an atlas UV region) inside this box.
     const pw = Math.min(580, this.desk.width * .9), ph = this.desk.height * .9;
     this.rect(this.preview, (width - pw) / 2, this.desk.y + (this.desk.height - ph) / 2, pw, ph);
-    const cw = Math.min(420, width - 24), ch = this.panel === 'settings' ? Math.min(270, height - 20) : Math.min(330, height - 20), left = (width - cw) / 2, top = (height - ch) / 2;
+    const cw = Math.min(420, width - 24), ch = Math.min(height - 16, this.panel === 'menu' ? 238 : this.panel === 'settings' ? 244 : this.panel === 'media' ? 278 : 298), left = (width - cw) / 2, top = (height - ch) / 2;
     this.rect(this.backdrop, 0, 0, width, height); this.rect(this.card, left, top, cw, ch);
     this.rect(this.panelTitle, left + 34, top + 12, cw - 68, 30); this.rect(this.buttons.get('close-panel')!, left + cw - 42, top + 12, 28, 28);
     const fw = cw - 40, half = (fw - 12) / 2;
-    this.rect(this.buttons.get('continue')!, left + 20, top + 54, half, 36); this.rect(this.buttons.get('restart')!, left + 32 + half, top + 54, half, 36);
-    this.rect(this.node('dimensions-label'), left + 20, top + 99, fw, 20);
-    this.rect(this.node('rows-label'), left + 20, top + 126, 34, 32); this.rect(this.rows, left + 59, top + 126, half - 39, 32);
-    this.rect(this.node('cols-label'), left + 32 + half, top + 126, 48, 32); this.rect(this.cols, left + 84 + half, top + 126, half - 52, 32);
-    this.rect(this.node('mode-label'), left + 20, top + 169, fw, 20); this.rect(this.mode, left + 20, top + 195, fw, 32);
-    this.rect(this.node('new-hint'), left + 16, top + 232, cw - 32, 22); this.node('new-hint').setVisible(this.panel === 'menu' && height >= 350);
-    this.rect(this.buttons.get('upload')!, left + 20, top + ch - 56, half, 36);
-    this.rect(this.buttons.get('media')!, left + 32 + half, top + ch - 56, half, 36);
+    this.rect(this.buttons.get('continue')!, left + 20, top + 54, fw, 40);
+    this.rect(this.buttons.get('new-game')!, left + 20, top + 106, fw, 40);
+    this.rect(this.buttons.get('upload')!, left + 20, top + 166, half, 38);
+    this.rect(this.buttons.get('media')!, left + 32 + half, top + 166, half, 38);
+    const fieldWidth = narrow ? 88 : 108;
+    const fieldRow = (label: string, field: GuiElement, y: number) => {
+      this.rect(this.node(label), left+16, top+y, fieldWidth, 34);
+      this.rect(field, left+20+fieldWidth, top+y, fw-fieldWidth, 34);
+    };
+    fieldRow('cut-label', this.cut, 56);
+    this.rect(this.node('rows-label'), left + 20, top + 105, 44, 34); this.rect(this.rows, left + 66, top + 105, half - 46, 34);
+    this.rect(this.node('cols-label'), left + 32 + half, top + 105, 44, 34); this.rect(this.cols, left + 78 + half, top + 105, half - 46, 34);
+    fieldRow('mode-label', this.mode, 154);
+    fieldRow('sphere-count-label', this.sphereCount, 105);
+    fieldRow('guidance-label', this.guidance, 154);
+    for (const id of ['new-hint','sphere-hint']) this.rect(this.node(id), left + 10, top + 199, cw - 20, 22);
+    this.rect(this.buttons.get('back')!, left + 20, top + ch - 58, half, 36);
+    this.rect(this.buttons.get('restart')!, left + 32 + half, top + ch - 58, half, 36);
     this.rect(this.node('language-label'), left + 20, top + 56, fw, 22); this.rect(this.languageSelect, left + 20, top + 85, fw, 36);
     this.rect(this.node('skin-label'), left + 20, top + 142, fw, 22); this.rect(this.skinSelect, left + 20, top + 171, fw, 36);
-    this.rect(this.node('cut-label'), left + 20, top + 54, 84, 30); this.rect(this.cut, left + 112, top + 54, fw - 92, 30);
-    this.rect(this.node('effect-label'), left + 20, top + 94, 84, 30); this.rect(this.effect, left + 112, top + 94, fw - 92, 30);
-    this.rect(this.node('speed-label'), left + 20, top + 134, half, 20); this.rect(this.speed, left + 20, top + 158, half, 30);
-    this.rect(this.node('intensity-label'), left + 32 + half, top + 134, half, 20); this.rect(this.intensity, left + 32 + half, top + 158, half, 30);
-    this.rect(this.parallax, left + 20, top + 200, half, 28); this.rect(this.particles, left + 32 + half, top + 200, half, 28);
-    this.rect(this.buttons.get('motion')!, left + 20, top + 242, half, 34); this.rect(this.buttons.get('export')!, left + 32 + half, top + 242, half, 34);
+    fieldRow('effect-label', this.effect, 54);
+    this.rect(this.node('speed-label'), left + 20, top + 98, half, 20); this.rect(this.speed, left + 20, top + 122, half, 30);
+    this.rect(this.node('intensity-label'), left + 32 + half, top + 98, half, 20); this.rect(this.intensity, left + 32 + half, top + 122, half, 30);
+    this.rect(this.parallax, left + 20, top + 163, half, 28); this.rect(this.particles, left + 32 + half, top + 163, half, 28);
+    this.rect(this.buttons.get('motion')!, left + 20, top + 207, half, 34); this.rect(this.buttons.get('export')!, left + 32 + half, top + 207, half, 34);
     this.rect(this.notice, Math.max(12, (width - 450) / 2), header + 14, Math.min(450, width - 24), 44);
     this.notice.setFontSize(width < 380 ? 11 : 13);
     this.root.root.markDirty();
   }
   showNotice(message: string): void { this.notice.setText(message); this.notice.setVisible(true); this.noticeTime = 4; }
   update(delta: number): void { if (this.noticeTime > 0) { this.noticeTime -= Math.max(0, delta); if (this.noticeTime <= 0) this.notice.setVisible(false); } }
-  setSaveStatus(status: AutoSaveStatus): void { if (status === 'error') this.showNotice(text(this.language, 'saveFailed')); }
+  setSaveStatus(status: JigsawSaveStatus): void {
+    if (status === 'error' || status === 'conflict') this.showNotice(text(this.language, status === 'conflict' ? 'saveConflict' : 'saveFailed'));
+  }
   setBusy(busy: boolean): void {
     this.busy = busy; for (const node of [...this.selects, this.parallax, this.particles, ...this.buttons.values()]) node.setDisabled(busy);
     this.setRotationEnabled(this.rotationEnabled);

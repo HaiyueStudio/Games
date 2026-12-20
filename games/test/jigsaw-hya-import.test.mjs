@@ -8,6 +8,8 @@ registerHooks({ resolve(specifier, context, next) { return next(/^\.{1,2}\//.tes
 const { planHyaRendering, shaderPlaybackLimit, hasStaticHyaContent, HYA_INTERMEDIATE_BYTE_LIMIT, HYA_BLUR_SAMPLE_LIMIT } = await import('../jigsaw-puzzle/media/hyaAdmission.ts');
 const { HyaImportClient } = await import('../jigsaw-puzzle/media/HyaImportClient.ts');
 const { HyaWallpaper } = await import('../jigsaw-puzzle/media/HyaWallpaper.ts');
+const { PuzzleShaderPass } = await import('../jigsaw-puzzle/media/PuzzleShaderPass.ts');
+const { checkShaderImages } = await import('../jigsaw-puzzle/media/shaderImages.ts');
 const { runHyaImportTask, hyaImportTransfers } = await import('../jigsaw-puzzle/media/hyaImportTask.ts');
 const { decodePuzzleHya, JIGSAW_HYA_EXTENSION } = await import('../jigsaw-puzzle/save/hya.ts');
 const { createPuzzle } = await import('../jigsaw-puzzle/rules/model.ts');
@@ -113,6 +115,61 @@ test('continuous ShaderLab graph retains the original bytes through import, rest
   const loop = decodePuzzleHya(new Uint8Array(feedbackShaderFixture(undefined, 0)));
   assert.equal(loop.document.continuousShader, undefined);
 });
+test('feedback clears before sampling a new cycle, including equal phases and skipped loops', () => {
+  for (const continuous of [false, true]) {
+    const frames = [], history = [{ green: 0 }, { green: 0 }];
+    const owner = Object.create(PuzzleShaderPass.prototype);
+    const stage = { outputs: history, times: [], inputs: [{}, {}], data: new Float32Array(68) };
+    const encoder = {
+      beginRenderPass({ colorAttachments: [{ view }] }) {
+        view.green = 0;
+        return { end() {}, setPipeline() {}, setBindGroup() {}, draw() {
+          view.green = history[1 - history.indexOf(view)].green + 1;
+          frames.push([stage.data[5], view.green]);
+        } };
+      },
+      finish() {},
+    };
+    Object.assign(owner, { clock: new Float32Array(16), stages: [stage], frame: 0, lastTime: -1, lastCycle: 0,
+      device: { createCommandEncoder: () => encoder, queue: { submit() {}, writeBuffer() {} } } });
+    for (const ms of [0, 50, 370, 620, 620, 770, 1520]) {
+      if (continuous) owner.apply(ms / 1000);
+      else owner.apply(ms % 250 / 1000, ms, .25);
+    }
+    assert.deepEqual(frames, continuous ? [[0,1],[1,2],[2,3],[3,4],[4,5],[5,6]] : [[0,1],[1,2],[0,1],[0,1],[0,1],[0,1]]);
+  }
+});
+
+test('worker rejects oversized bound textures and validates sources even for unused textures', () => {
+  const big = 'data:image/png;base64,' + encodePng(5000, 32, Buffer.alloc(5000 * 32 * 4)).toString('base64');
+  const run = (uri, bound) => runHyaImportTask(request('import', { bytes: feedbackShaderFixture((shader, doc) => {
+    doc.resources.push({ id: 'extra', type: 'image', mimeType: 'image/png', uri });
+    shader.textures.push({ id: 'optional', dimension: '2d', resources: ['extra'] });
+    if (bound) shader.passes[0].channels[0] = { kind: 'texture', texture: 'optional' };
+  }) }));
+  assert.equal(run(big, false).ok, true);
+  assert.match(run(big, true).error, /渲染预算/);
+  assert.equal(run('https://example.invalid/image.png', false).ok, false);
+  assert.equal(run('data:image/png;base64,AAAA', true).ok, false);
+});
+
+test('image admission charges each bound resource once including JPEG and WebP header variants', () => {
+  const shader = { textures: ['a', 'alias', 'b'].map(id => ({ id, resources: [id === 'alias' ? 'a' : id] })),
+    passes: [{ channels: ['a', 'alias', 'b'].map(texture => ({ kind: 'texture', texture })) }] };
+  const header = (format, hex) => 'data:image/' + format + ';base64,' + Buffer.from(hex, 'hex').toString('base64');
+  // Header-only fixtures describe 3x2 pixels. The second resource contributes a 1x1 PNG.
+  for (const uri of [
+    header('jpeg', 'ffd8ffe10005010203ffc200110800020003'),
+    header('webp', '524946460000000057454250565038580a00000000000000020000010000'),
+    header('webp', '5249464600000000574542505650384c050000002f02400000'),
+    header('webp', '524946460000000057454250565038200a0000000000009d012a03000200'),
+  ]) {
+    const resources = [{ id: 'a', uri }, { ...resource, id: 'b' }];
+    assert.doesNotThrow(() => checkShaderImages(shader, resources, 28));
+    assert.throws(() => checkShaderImages(shader, resources, 27), /渲染预算/);
+  }
+});
+
 test('multi-pass playback scales all buffers together without changing source or small shaders', () => {
   const bytes = feedbackShaderFixture((c,d) => {
     c.size = [2048,1024]; c.position = [1024,512]; d.canvas.width = 2048; d.canvas.height = 1024;

@@ -219,6 +219,68 @@ test('save validation rejects corrupt settings, images, transforms and partition
   for (const data of [null, {}, { rows: 2, cols: 3, allowRotation: false }]) assert.equal(isJigsawSaveData(data), false);
 });
 
+test('spherical tilings form closed manifolds with 12 pentagons and shared curved boundaries', async () => {
+  const { sphereFaces, dot } = await import('../jigsaw-puzzle/rules/sphere.ts');
+  for (const count of [32,42,92]) {
+    const cells = sphereFaces(count), vertices = new Set(), edges = new Map();
+    assert.equal(cells.length,count);
+    assert.equal(cells.filter(c => c.corners.length===5).length,12);
+    assert.equal(cells.filter(c => c.corners.length===6).length,count-12);
+    for (const [id,cell] of cells.entries()) {
+      assert.equal(cell.neighbors.length,cell.corners.length);
+      for (const other of cell.neighbors) {
+        assert.ok(cells[other].neighbors.includes(id));
+        assert.equal(cell.corners.filter(point => cells[other].corners.includes(point)).length,2);
+      }
+      for (const [i,a] of cell.corners.entries()) {
+        assert.ok(Math.abs(dot(a,a)-1)<1e-10 && dot(a,cell.normal)>.8);
+        vertices.add(a);
+        const key = [a,cell.corners[(i+1)%cell.corners.length]].map(p=>JSON.stringify(p)).sort().join('/');
+        edges.set(key,(edges.get(key)??0)+1);
+      }
+    }
+    assert.ok([...edges.values()].every(n=>n===2));
+    assert.equal(cells.length-edges.size+vertices.size,2);
+  }
+});
+
+test('globe rejects hidden or wrong targets, restores camera and tray, and completes exactly once', async () => {
+  const { defaultSphere, targetPosition, placeSpherePiece, arrangeSphere } = await import('../jigsaw-puzzle/rules/sphere.ts');
+  const { isPuzzleComplete, placedPieces } = await import('../jigsaw-puzzle/rules/model.ts');
+  for (const count of [32,42,92]) {
+    const p = createPuzzle(4,5,1.5,false,1042,'sphere',undefined,{ ...defaultSphere(),count,guided:false });
+    const face = p.pieces.find(piece=>targetPosition(piece.face,p.sphere).z<0);
+    assert.equal(placeSpherePiece(p,p.groups[face.id],targetPosition(face.face,p.sphere)),false);
+    for (const [i,piece] of p.pieces.entries()) {
+      const n=piece.face.normal;
+      p.sphere.yaw=-Math.atan2(n.x,n.z);p.sphere.pitch=Math.asin(n.y);
+      const target=targetPosition(piece.face,p.sphere);
+      assert.ok(target.z>.999);
+      assert.equal(placeSpherePiece(p,p.groups[i],{x:700,y:700}),false);
+      assert.equal(placeSpherePiece(p,p.groups[i],target),true);
+      assert.equal(placeSpherePiece(p,p.groups[i],target),false);
+      assert.equal(isPuzzleComplete(p),i===count-1);
+      if (i===7) {
+        arrangeSphere(p);
+        const data=captureJigsawSave(p,1042,image);
+        assert.deepEqual(restoreJigsawPuzzle(decodeJigsawHya(encodeJigsawHya(data))),p);
+        const owner=new JigsawSave({backend:new MemorySaveBackend()});await owner.saveNow(data);
+        assert.deepEqual(await owner.load(),data);
+        for(const sphere of [null,{...data.sphere,count:12},{...data.sphere,pitch:2},{...data.sphere,yaw:Infinity},{...data.sphere,guided:0}])
+          assert.equal(isJigsawSaveData({...data,sphere}),false);
+        assert.equal(isJigsawSaveData({...data,cutStyle:'classic'}),false);
+        assert.equal(isJigsawSaveData({...data,allowRotation:true}),false);
+        const outside = structuredClone(data); outside.groups[8].x = 5000;
+        assert.equal(isJigsawSaveData(outside),false);
+        const overlap = structuredClone(data);
+        Object.assign(overlap.groups[8], {x:data.groups[9].x,y:data.groups[9].y});
+        assert.equal(isJigsawSaveData(overlap),false);
+      }
+    }
+    assert.equal(p.moves,count);assert.equal(placedPieces(p),count);
+  }
+});
+
 test('engine autosave persists the latest independent snapshot and replaces the previous game', async () => {
   const backend = new MemorySaveBackend();
   const options = { gameId: 'jigsaw-puzzle', name: '拼图测试', backend, validateData: isJigsawSaveData };
@@ -268,6 +330,50 @@ test('legacy full saves migrate and failed media replacement preserves the commi
   backend.fail = true; const next = save(); next.image.dataUrl += 'AAAA';
   await assert.rejects(owner.saveNow(next), /write failed/); backend.fail = false;
   assert.deepEqual(await new JigsawSave({ backend }).load(), data); assert.equal((await backend.list('jigsaw-puzzle-media')).length, 1);
+});
+
+test('outdated tabs cannot overwrite, replace or clear a newer puzzle', async () => {
+  for (const action of ['unchanged', 'move', 'replace', 'clear']) {
+    const backend = new MemorySaveBackend(), current = new JigsawSave({ backend });
+    await current.saveNow(save());
+    const stale = new JigsawSave({ backend }), old = await stale.load();
+    const next = save(); next.image.dataUrl += 'AAAA'; next.moves = 4;
+    await current.saveNow(next);
+    if (action === 'move') old.moves++;
+    if (action === 'replace') old.image.dataUrl += 'BBBB';
+    await assert.rejects(action === 'clear' ? stale.clear() : stale.saveNow(old), /其他页面/);
+    assert.deepEqual(await new JigsawSave({ backend }).load(), next);
+    assert.equal((await backend.list('jigsaw-puzzle-media')).length, 1);
+    assert.deepEqual(await stale.load(), next);
+    await stale.saveNow({ ...next, moves: 5 });
+  }
+});
+
+test('simultaneous same-image writes commit only one observed revision', async () => {
+  const backend = new MemorySaveBackend(), a = new JigsawSave({ backend }), b = new JigsawSave({ backend });
+  await a.saveNow(save());
+  const data = await b.load();
+  const results = await Promise.allSettled([a.saveNow({ ...data, moves: 1 }), b.saveNow({ ...data, moves: 2 })]);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  const winner = results.findIndex(r => r.status === 'fulfilled');
+  assert.equal((await new JigsawSave({ backend }).load()).moves, winner + 1);
+  await [a,b][winner].clear();
+  await assert.rejects([a,b][1-winner].saveNow(data));
+  assert.equal(await new JigsawSave({ backend }).load(), null);
+});
+
+test('glass connectivity follows the exact seed, aspect and cut version across cached writes', () => {
+  for (const pattern of ['impact-v3', 'voronoi', 'impact', 'impact-v2', 'impact-v3']) {
+    for (const seed of [12, 19]) for (const width of [900, 400]) {
+      const puzzle = createPuzzle(4, 5, width / image.height, true, seed, 'glass', pattern);
+      for (const piece of puzzle.pieces.slice(1)) {
+        const data = captureJigsawSave(puzzle, seed, { ...image, width });
+        data.groups.find(group => group.id === 0).pieces.push(piece.id);
+        data.groups = data.groups.filter(group => group.id !== piece.id);
+        assert.equal(isJigsawSaveData(data), puzzle.pieces[0].neighbors.includes(piece.id));
+      }
+    }
+  }
 });
 
 test('missing media blocks autosave and preserves its progress reference until explicit reset', async () => {

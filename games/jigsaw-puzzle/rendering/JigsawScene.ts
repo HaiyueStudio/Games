@@ -1,4 +1,5 @@
 import { BasicMaterial, Camera3D, CartesianTransform3D, Entity, Geometry3D, Mesh3D, World, type HaiyueEngine } from '@haiyue/engine';
+import { SphereBoard } from './SphereBoard';
 import type { WallpaperAtlas } from './WallpaperAtlas';
 import { Render3DSystem } from '@haiyue/engine/systems';
 import { RenderIntegration } from '@haiyue/engine/experimental';
@@ -18,6 +19,7 @@ function plane(width: number, height: number, uv: readonly number[] = [0, 0, 1, 
 }
 /** Textured quads, alpha blending, camera projection and GPU resource lifetime are Engine-owned. */
 export class JigsawScene {
+  readonly sphere?: SphereBoard;
   readonly world = new World('Jigsaw pieces');
   private readonly camera = new Camera3D({ type: 'orthographic', near: .1, far: 2000 });
   private readonly transforms: CartesianTransform3D[] = [];
@@ -35,6 +37,13 @@ export class JigsawScene {
     const render = new Render3DSystem(engine, cameraEntity, { loadOp: 'clear', toneMapping: 'none' }); render.transparentSort = true;
     this.world.addSystem(render);
     const table = this.mesh('Puzzle tabletop', 1, 1, deskTexture); this.table = table.transform; this.tableMaterial = table.material;
+    if (puzzle.sphere && atlas) {
+      this.sphere = new SphereBoard(engine.device, puzzle, atlas);
+      const overlay = this.mesh('Spherical puzzle', 1, 1, atlas.texture);
+      this.board = overlay.transform; this.boardMaterial = overlay.material; this.animatedGuide = false;
+      this.attach(engine);
+      return;
+    }
     const guide = document.createElement('canvas'); guide.width = image.width; guide.height = image.height;
     const glass = puzzle.cutStyle === 'glass', ctx = guide.getContext('2d')!;
     if (glass) {
@@ -69,11 +78,15 @@ export class JigsawScene {
       this.transforms.push(visual.transform); this.materials.push(visual.material);
     }
     if (glass && atlas) this.pane = this.mesh('Whole glass pane', puzzle.width, puzzle.height, atlas.texture, atlas.uv(puzzle.pieces.length + 1));
+    this.attach(engine);
+  }
+  private attach(engine: HaiyueEngine) {
     const integration = new RenderIntegration(engine, { label: 'Jigsaw.render' });
     this.world.addRuntimeIntegration(integration); integration.registerAll(this.world, () => ({ pass: 'shared' }));
   }
   setAppearance(texture: HTMLCanvasElement | GPUTexture, crystal: boolean): void {
     this.deskTexture = texture; this.tableMaterial.texture = texture;
+    if (this.sphere) return;
     this.boardMaterial.color = this.puzzle.cutStyle === 'glass' ? [1, 1, 1, 1]
       : crystal ? [.75, .9, 1, this.animatedGuide ? .112 : .8] : [1, 1, 1, this.animatedGuide ? .14 : 1];
   }
@@ -90,6 +103,13 @@ export class JigsawScene {
     this.table.setPosition(0, 0, -20);
     if (this.deskTexture instanceof HTMLCanvasElement) this.table.setScale(this.deskTexture.width * tableScale, this.deskTexture.height * tableScale, 1);
     else this.table.setScale(width, height, 1);
+    if (this.sphere) {
+      const texture = this.sphere.draw(view, selected);
+      if (this.boardMaterial.texture !== texture) this.boardMaterial.texture = texture;
+      this.board.setPosition(view.x + (view.width - width)/2, (height-view.height)/2 - view.y, 0);
+      this.board.setScale(view.width, view.height, 1);
+      return;
+    }
     const place = (transform: CartesianTransform3D, point: Point, angle: number, z: number) => {
       const p = project(point, view); transform.setPosition(p.x - width / 2, height / 2 - p.y, z);
       transform.setRotation(0, 0, -angle * Math.PI / 2); transform.setScale(view.scale, view.scale, 1);
@@ -118,5 +138,5 @@ export class JigsawScene {
     return null;
   }
   draw(time: number, delta: number): void { this.world.update(time, delta); }
-  destroy(): void { this.world.destroy(); }
+  destroy(): void { this.world.destroy(); this.sphere?.destroy(); }
 }

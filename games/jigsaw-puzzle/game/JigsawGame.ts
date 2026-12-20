@@ -4,10 +4,11 @@ import { IndexedDbSaveBackend } from '@haiyue/engine/save';
 import { GameEngine } from '../../session/GameEngine';
 import { gameSession } from '../../session/SessionPause';
 import { guardQueuedPointerCapture } from '../../shared/input/pointerCapture';
-import { SingleSlotGameSave, type AutoSaveStatus } from '../../save/SingleSlotGameSave';
+import { SingleSlotGameSave } from '../../save/SingleSlotGameSave';
 import { isJigsawPreferences, type JigsawPreferences } from '../save/preferences';
 import { captureJigsawSave, restoreJigsawPuzzle, type JigsawSaveData, type JigsawSavedImage } from '../save/saveState';
 import { arrangeGroups, createPuzzle, isGroupPlaced, isPuzzleComplete, placedPieces, pieceCenter, puzzleBounds, rotateGroup, snapGroup, type Group, type Point } from '../rules/model';
+import { defaultSphere, placeSpherePiece, RADIUS, targetPosition, tray, trayPosition } from '../rules/sphere';
 import { JigsawScene, project, unproject, type DeskView } from '../rendering/JigsawScene';
 import { createPieceTextures, loadImage } from '../rendering/images';
 import { JigsawHud, type Action } from '../ui/JigsawHud';
@@ -24,7 +25,7 @@ import { HyaImportClient } from '../media/HyaImportClient';
 import { MAX_HYA_IMPORT_BYTES } from '../media/hyaImportProtocol';
 import type { ParsedAnimation } from '@haiyue/animation-spec';
 import { HyaWallpaper } from '../media/HyaWallpaper';
-import { JigsawSave } from '../save/JigsawSave';
+import { JigsawSave, type JigsawSaveStatus } from '../save/JigsawSave';
 import { GlassFusion } from '../rendering/GlassFusion';
 
 export class JigsawGame {
@@ -38,7 +39,7 @@ export class JigsawGame {
   private unregisterSession: (() => void) | null = null;
   private readonly preferences = new SingleSlotGameSave<JigsawPreferences>({ gameId: 'jigsaw-puzzle', name: '星拼图设置', validateData: isJigsawPreferences });
   private readonly saveBackend = new IndexedDbSaveBackend();
-  private saveStatus: AutoSaveStatus = 'idle';
+  private saveStatus: JigsawSaveStatus = 'idle';
   private progressReadFailed = false;
   private preferencesReadFailed = false;
   private readonly saves = new JigsawSave({ backend: this.saveBackend, onStatus: status => {
@@ -73,7 +74,7 @@ export class JigsawGame {
   private disposed = false;
   private generation = 0;
   private importError: string | null = null;
-  private drag: { id: number; group: Group | null; offset: Point; last: Point; before: Point & { angle?: number } } | null = null;
+  private drag: { id: number; group: Group | null; offset: Point; last: Point; moves: number; spin?: { yaw:number; pitch:number }; before: Point & { angle?: number; order?: number } } | null = null;
   constructor(private readonly canvas: HTMLCanvasElement, private readonly upload: HTMLInputElement) {
     this.restorePointerCapture = guardQueuedPointerCapture(canvas);
     this.engine = new GameEngine({ canvas, msaaSamples: 4, clearColor: { r: .84, g: .76, b: .63, a: 1 }, devicePixelRatio: () => Math.min(devicePixelRatio || 1, 2) });
@@ -91,15 +92,18 @@ export class JigsawGame {
       this.audio.update(Math.min(.05, e.detail.delta / 1000));
       this.hud.update(Math.min(.1, e.detail.delta / 1000));
       const playing = this.motion && !gameSession.paused && !document.hidden && !this.busy;
+      let samplesDesk = false;
       if (this.scene?.puzzle.cutStyle === 'glass') {
         const phase = this.fusion.phase;
-        this.fusion.update(isPuzzleComplete(this.scene.puzzle) && !this.drag, this.scene.puzzle.groups.length, e.detail.delta / 1000, playing);
+        const placed = isPuzzleComplete(this.scene.puzzle) && !this.drag;
+        this.fusion.update(placed, this.scene.puzzle.groups.length, e.detail.delta / 1000, playing);
+        samplesDesk = !placed || this.fusion.phase !== 'whole';
         if (phase !== this.fusion.phase) { this.refresh(); if (this.fusion.phase === 'whole') this.saveProgress(); }
       }
       this.video?.setPlaying(playing);
       this.hya?.update(e.detail.delta, playing);
       const relit = this.skin === 'crystal' && this.crystal!.update(e.detail.delta, playing, this.engine.displayWidth, this.engine.displayHeight);
-      this.atlas?.update(e.detail.delta, this.wallpaper, this.pointer, playing, this.video?.element, relit && this.scene?.puzzle.cutStyle === 'glass', this.view, this.fusion.progress, this.hya?.texture, this.hya?.revision);
+      this.atlas?.update(e.detail.delta, this.wallpaper, this.pointer, playing, this.video?.element, relit && samplesDesk, this.view, this.fusion.progress, this.hya?.texture, this.hya?.revision);
       this.scene?.sync(this.view, this.selected, this.fusion.progress); this.scene?.draw(e.detail.time, e.detail.delta);
       this.hudWorld.update(e.detail.time, e.detail.delta);
     });
@@ -117,7 +121,7 @@ export class JigsawGame {
     }
     this.busy = false;
     if (saved) {
-      try { await this.restart(saved.image.dataUrl, saved); }
+      try { await this.restart(saved.image.dataUrl, saved, 'restore'); }
       catch (error) {
         console.warn('[jigsaw-puzzle save] 存档图片无法恢复，重新开始。', error);
         this.progressReadFailed = true;
@@ -145,7 +149,9 @@ export class JigsawGame {
     const integration = new RenderIntegration(this.engine, { label: 'Jigsaw.GUI' });
     this.hudWorld.addRuntimeIntegration(integration); integration.registerAll(this.hudWorld, () => ({ pass: 'shared' }));
   }
-  private async restart(source?: string | File, saved?: JigsawSaveData, explicitReset = false): Promise<void> {
+  private async restart(source?: string | File, saved?: JigsawSaveData, reason: 'new' | 'restore' | 'effects' | 'initial' = 'initial'): Promise<void> {
+    const explicitReset = reason === 'new';
+    const draft = reason === 'effects' ? this.hud.puzzleOptions() : undefined;
     const mediaFile = source instanceof File && (source.type.startsWith('video/') || source.name.toLowerCase().endsWith('.hya'));
     if (this.busy || this.disposed) return;
     const generation = ++this.generation; this.cancelDrag(); this.hud.closePanel(); this.busy = true; this.hud.setBusy(true); this.hud.showNotice(text(this.language, 'loading'));
@@ -171,11 +177,12 @@ export class JigsawGame {
       if (saved && (image.width !== saved.image.width || image.height !== saved.image.height)) throw new Error('存档图片尺寸不匹配');
       const seed = saved?.seed ?? (Number(new URLSearchParams(location.search).get('seed') ?? Date.now()) >>> 0);
       const wallpaper = saved?.wallpaper ?? this.hud.wallpaper();
-      const puzzle = saved ? restoreJigsawPuzzle(saved) : createPuzzle(this.hud.rows.value ?? 4, this.hud.cols.value ?? 5, image.width / image.height, this.hud.allowRotation, seed, this.hud.cut.value ?? 'classic');
+      const options = this.hud.puzzleOptions();
+      const puzzle = saved ? restoreJigsawPuzzle(saved) : createPuzzle(options.rows, options.cols, image.width / image.height, options.allowRotation, seed, options.cutStyle, undefined, { ...defaultSphere(), count: options.count, guided: options.guided });
       // Encode the decoded local image once per upload, never for individual moves.
       const savedImage = saved?.image ?? (!replacing && this.savedImage ? this.savedImage : { dataUrl: image.toDataURL('image/png'), width: image.width, height: image.height });
-      const dynamic = !!animationData || puzzle.cutStyle === 'glass' || isDynamic(wallpaper, videoData);
-      const textures = await createPieceTextures(puzzle, image, () => !this.disposed && generation === this.generation, dynamic);
+      const dynamic = !!animationData || puzzle.cutStyle !== 'classic' || isDynamic(wallpaper, videoData);
+      const textures = puzzle.sphere ? [] : await createPieceTextures(puzzle, image, () => !this.disposed && generation === this.generation, dynamic);
       if (this.disposed || generation !== this.generation) return;
       const fused = puzzle.cutStyle === 'glass' && (saved?.glassFused === true || isPuzzleComplete(puzzle));
       if (dynamic) {
@@ -199,8 +206,9 @@ export class JigsawGame {
       // GUI renderers retain uploaded preview textures until their World is destroyed.
       // Recreate the GUI owner too, keeping repeated image uploads bounded.
       this.hudWorld = new World('Jigsaw GUI'); this.createHud();
-      this.hud.setPuzzleOptions(puzzle.rows, puzzle.cols, puzzle.allowRotation);
-      this.hud.cut.setValue(puzzle.cutStyle); this.hud.setWallpaper(wallpaper);
+      this.hud.setPuzzleOptions(draft?.rows ?? puzzle.rows, draft?.cols ?? puzzle.cols, draft?.allowRotation ?? puzzle.allowRotation);
+      this.hud.setSphereOptions(draft ?? puzzle.sphere ?? options);
+      this.hud.cut.setValue(draft?.cutStyle ?? puzzle.cutStyle); this.hud.setWallpaper(wallpaper);
       this.hud.setMotion(this.motion);
       this.hud.setBusy(true);
       nextHya?.setPointer(this.pointer, false);
@@ -211,9 +219,10 @@ export class JigsawGame {
       }
       if (this.disposed || generation !== this.generation) return;
       this.savePreferences(explicitReset);
-      this.saveProgress();
+      if (reason !== 'restore') this.saveProgress();
       // Persist large immutable material while loading is paused, before starting its music.
       await this.saves.flush();
+      if (puzzle.sphere && reason !== 'restore' && this.saveStatus === 'saved' && !isPuzzleComplete(puzzle)) this.hud.showNotice(text(this.language, 'sphereHelp'));
       document.body.dataset.renderStatus = 'ready';
     } catch (error) {
       if (this.disposed || generation !== this.generation) return;
@@ -225,7 +234,7 @@ export class JigsawGame {
     } finally {
       if (!committed) { nextAtlas?.destroy(); if (nextVideo !== this.video) nextVideo?.destroy(); if (nextHya !== this.hya) nextHya?.destroy(); }
       this.busy = false;
-      if (!this.disposed) { this.hud.setBusy(false); this.hud.setRotationEnabled(this.scene?.puzzle.allowRotation ?? false); }
+      if (!this.disposed) { this.hud.setBusy(false); this.hud.setRotationEnabled(!!this.scene?.puzzle.sphere || !!this.scene?.puzzle.allowRotation); }
     }
   }
   private bindPreview(): void {
@@ -274,6 +283,14 @@ export class JigsawGame {
   }
   private fit(): void {
     if (!this.scene) return;
+    const sphere = this.scene.puzzle.sphere;
+    if (sphere) {
+      const { width, height } = this.view;
+      this.view.center = { x: 0, y: 0 };
+      this.fitScale = Math.min(Math.max(width,height)/(tray(sphere.count).extent*2+16), Math.min(width,height)/(RADIUS*2.32));
+      this.view.scale = this.fitScale;
+      return;
+    }
     const b = puzzleBounds(this.scene.puzzle);
     this.view.center = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 };
     this.fitScale = Math.min(this.view.width / (b.maxX - b.minX + 50), this.view.height / (b.maxY - b.minY + 50));
@@ -292,15 +309,19 @@ export class JigsawGame {
     if (action === 'export') { void this.exportHya(); return; }
     if (action === 'effects') {
       const wallpaper = this.hud.wallpaper();
-      if (this.atlas && (this.hya || this.scene?.puzzle.cutStyle === 'glass' || isDynamic(wallpaper, this.videoData))) {
+      const needsAtlas = !!this.hya || !!this.scene?.sphere || this.scene?.puzzle.cutStyle === 'glass' || isDynamic(wallpaper, this.videoData);
+      if (!this.atlas && !needsAtlas) {
+        this.wallpaper = wallpaper;
+        this.saveProgress();
+      } else if (this.atlas && needsAtlas) {
         this.wallpaper = wallpaper;
         this.atlas.update(0, wallpaper, this.pointer, false, this.video?.element, true, this.view, this.fusion.progress, this.hya?.texture, this.hya?.revision);
         this.bindPreview(); this.saveProgress();
       }
-      else if (this.scene && this.savedImage) { const saved = captureJigsawSave(this.scene.puzzle, this.seed, this.savedImage, wallpaper, this.videoData, this.fusion.phase === 'whole', this.hyaData); void this.restart(this.savedImage.dataUrl, saved); }
+      else if (this.scene && this.savedImage) { const saved = captureJigsawSave(this.scene.puzzle, this.seed, this.savedImage, wallpaper, this.videoData, this.fusion.phase === 'whole', this.hyaData); void this.restart(this.savedImage.dataUrl, saved, 'effects'); }
       return;
     }
-    if (action === 'restart') { void this.restart(undefined, undefined, true); return; }
+    if (action === 'restart') { void this.restart(undefined, undefined, 'new'); return; }
     if (action === 'preview') {
       this.cancelDrag();
       // Host transforms can change the displayed aspect without a ResizeObserver event.
@@ -314,6 +335,13 @@ export class JigsawGame {
     if (action === 'scatter') {
       this.cancelDrag(); arrangeGroups(puzzle, this.view.width / this.view.height);
       this.fit(); this.saveProgress(); return;
+    }
+    if (puzzle.sphere) {
+      if (!this.drag) {
+        puzzle.sphere.yaw = (puzzle.sphere.yaw + (action === 'left' ? -1 : 1)*Math.PI/6) % (2*Math.PI);
+        this.saveProgress();
+      }
+      return;
     }
     if (this.selected && rotateGroup(puzzle, this.selected, action === 'left' ? -1 : 1)) {
       if (this.drag?.group) {
@@ -352,7 +380,7 @@ export class JigsawGame {
   private refresh(): void {
     if (!this.scene) return;
     const p = this.scene.puzzle;
-    this.hud.setProgress(p.pieces.length, p.cutStyle === 'glass' ? placedPieces(p) / p.pieces.length
+    this.hud.setProgress(p.pieces.length, p.cutStyle !== 'classic' ? placedPieces(p) / p.pieces.length
       : p.pieces.length === 1 ? 1 : (p.pieces.length - p.groups.length) / (p.pieces.length - 1));
   }
   private point(e: MouseEvent): Point {
@@ -372,16 +400,38 @@ export class JigsawGame {
       if (document.hidden) { this.cancelDrag(); this.audio.pause(); this.video?.setPlaying(false); this.hya?.setPlaying(false); }
       else if (!gameSession.paused) this.audio.resume();
     }, options);
-    this.upload.addEventListener('change', () => { const file = this.upload.files?.[0]; this.upload.value = ''; if (file) void this.restart(file, undefined, true); }, options);
+    this.upload.addEventListener('change', () => { const file = this.upload.files?.[0]; this.upload.value = ''; if (file) void this.restart(file, undefined, 'new'); }, options);
     this.canvas.addEventListener('pointerdown', e => {
       if (this.busy || gameSession.paused || this.drag || e.button !== 0 || !this.scene) return;
       const point = this.point(e);
       if (this.hud.blocks(point.x, point.y)) return;
       this.updatePointer(point, true);
-      const local = unproject(point, this.view), group = this.scene.pick(local);
+      const local = unproject(point, this.view), board = this.scene.sphere, puzzle = this.scene.puzzle;
+      const group = board ? board.pick(local, this.view.width < this.view.height) : this.scene.pick(local);
+      if (board && puzzle.sphere) {
+        const sphere = puzzle.sphere;
+        const spin = { yaw: sphere.yaw, pitch: sphere.pitch };
+        if (group) {
+          this.selected = group;
+          this.audio.emit('piece-click');
+          const face = puzzle.pieces[group.id]!.face!;
+          if (sphere.guided && targetPosition(face,sphere).z < .26) {
+            const n = face.normal;
+            sphere.yaw = -Math.atan2(n.x,n.z) + .55;
+            sphere.pitch = Math.asin(n.y);
+          }
+          board.drag = { id:group.id, point:local };
+        }
+        this.drag = { id:e.pointerId, group, last:point, moves:puzzle.moves, before:{ ...this.view.center }, offset:point,
+          ...(group || Math.hypot(local.x,local.y) <= RADIUS*1.08 ? { spin } : {}) };
+        this.canvas.setPointerCapture(e.pointerId);
+        return;
+      }
       this.selected = group;
+      this.drag = { id: e.pointerId, group, last: point, moves: this.scene.puzzle.moves,
+        offset: group ? { x: local.x - group.x, y: local.y - group.y } : point,
+        before: group ? { x: group.x, y: group.y, angle: group.angle, order: group.order } : { ...this.view.center } };
       if (group) { group.order = Math.max(...this.scene.puzzle.groups.map(g => g.order)) + 1; this.audio.emit('piece-click'); }
-      this.drag = { id: e.pointerId, group, last: point, offset: group ? { x: local.x - group.x, y: local.y - group.y } : point, before: group ? { x: group.x, y: group.y, angle: group.angle } : { ...this.view.center } };
       this.canvas.setPointerCapture(e.pointerId); this.refresh();
     }, options);
     this.canvas.addEventListener('pointermove', e => {
@@ -391,6 +441,17 @@ export class JigsawGame {
       this.updatePointer(point, !!drag);
       if (!drag || gameSession.paused) return;
       const local = unproject(point, this.view);
+      if (this.scene?.sphere && drag.spin) {
+        const state = this.scene.puzzle.sphere!;
+        if (this.scene.sphere.drag) this.scene.sphere.drag.point = local;
+        else {
+          const radius = RADIUS*this.view.scale;
+          state.yaw = (drag.spin.yaw + (point.x-drag.offset.x)/radius*1.45) % (2*Math.PI);
+          state.pitch = Math.max(-Math.PI/2, Math.min(Math.PI/2, drag.spin.pitch - (point.y-drag.offset.y)/radius*1.45));
+        }
+        drag.last = point;
+        return;
+      }
       if (drag.group) { drag.group.x = local.x - drag.offset.x; drag.group.y = local.y - drag.offset.y; }
       else { this.view.center.x -= (point.x - drag.last.x) / this.view.scale; this.view.center.y -= (point.y - drag.last.y) / this.view.scale; }
       drag.last = point;
@@ -398,9 +459,28 @@ export class JigsawGame {
     this.canvas.addEventListener('pointerup', e => {
       if (!this.drag || this.drag.id !== e.pointerId) return;
       this.updatePointer(this.point(e), false);
-      if (this.drag.group) { this.snap(); this.scene!.puzzle.moves++; }
+      if (this.scene?.sphere && this.drag.spin) {
+        const { group, offset, spin, moves } = this.drag;
+        const point = this.point(e), puzzle = this.scene.puzzle;
+        const tap = Math.hypot(point.x-offset.x,point.y-offset.y)<5;
+        const piece = group ?? (tap ? this.selected : null);
+        this.scene.sphere.drag = null;
+        this.drag = null;
+        if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
+        if (piece && placeSpherePiece(puzzle,piece,unproject(point,this.view))) {
+          this.selected = null;
+          this.audio.emit('snap');
+          if (isPuzzleComplete(puzzle)) { this.audio.emit('complete'); this.hud.showNotice(text(this.language,'complete')); }
+          this.refresh();
+        }
+        const state = puzzle.sphere!;
+        if (puzzle.moves !== moves || state.yaw !== spin.yaw || state.pitch !== spin.pitch) this.saveProgress();
+        return;
+      }
+      const moved = this.drag.group;
+      if (moved) { this.snap(); this.scene!.puzzle.moves++; }
       this.drag = null; if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId); this.refresh();
-      this.saveProgress();
+      if (moved) this.saveProgress();
     }, options);
     this.canvas.addEventListener('pointercancel', e => { if (this.drag?.id === e.pointerId) this.cancelDrag(); }, options);
     window.addEventListener('blur', () => this.cancelDrag(), options);
@@ -416,20 +496,33 @@ export class JigsawGame {
   private cancelDrag(): void {
     const drag = this.drag; if (!drag) return;
     this.hya?.setPointer(this.pointer, false);
-    if (drag.group) Object.assign(drag.group, drag.before); else this.view.center = drag.before;
+    if (this.scene?.sphere && drag.spin) {
+      Object.assign(this.scene.puzzle.sphere!,drag.spin);
+      this.scene.sphere.drag = null;
+      this.selected = null;
+    } else if (drag.group) {
+      Object.assign(drag.group, drag.before);
+      this.scene!.puzzle.moves = drag.moves;
+      this.refresh();
+    } else this.view.center = drag.before;
     this.drag = null; if (this.canvas.hasPointerCapture(drag.id)) this.canvas.releasePointerCapture(drag.id);
   }
   private snapshot() {
     const p = this.scene?.puzzle;
-    return { ready: !!p, busy: this.busy, importError: this.importError, saveStatus: this.saveStatus, moves: p?.moves, rows: p?.rows, cols: p?.cols, allowRotation: p?.allowRotation, cutStyle: p?.cutStyle, glassPattern: p?.glassPattern, impact: p?.impact, placed: p ? placedPieces(p) : 0, board: p ? { width: p.width, height: p.height, center: project({ x: 0, y: 0 }, this.view) } : null, wallpaper: { ...this.wallpaper }, motion: this.motion, atlas: this.atlas?.snapshot(), video: this.video ? { time: this.video.element.currentTime, paused: this.video.element.paused } : null, image: { width: this.image?.width, height: this.image?.height },
+    return { ready: !!p, busy: this.busy, importError: this.importError, saveStatus: this.saveStatus, moves: p?.moves, rows: p?.rows, cols: p?.cols, allowRotation: p?.allowRotation, cutStyle: p?.cutStyle, sphere: p?.sphere && { ...p.sphere, radius:RADIUS*this.view.scale }, glassPattern: p?.glassPattern, impact: p?.impact, placed: p ? placedPieces(p) : 0, board: p ? { width: p.width, height: p.height, center: project({ x: 0, y: 0 }, this.view) } : null, wallpaper: { ...this.wallpaper }, motion: this.motion, atlas: this.atlas?.snapshot(), video: this.video ? { time: this.video.element.currentTime, paused: this.video.element.paused } : null, image: { width: this.image?.width, height: this.image?.height },
       audio: this.audio.snapshot(), saves: this.saves.snapshot(), hya: this.hya?.snapshot() ?? null, fusion: this.fusion.snapshot(), ui: { language: this.language, skin: this.skin, panel: this.hud.panel, title: text(this.language, 'title') },
       art: { wood: this.art?.wood.naturalWidth > 0, crystal: !!this.art?.crystalLight, woodDesk: this.skin === 'wood', lightFrames: this.crystal?.frames ?? 0 },
       view: structuredClone(this.view), selected: this.selected?.id ?? null, dragging: !!this.drag, complete: p ? isPuzzleComplete(p) : false,
-      groups: p?.groups.map(g => ({ ...g, pieces: [...g.pieces] })), pieces: p?.pieces.map(piece => { const g = p.groups.find(g => g.pieces.includes(piece.id))!; return { ...piece, screen: project(pieceCenter(piece, g), this.view) }; }) };
+      groups: p?.groups.map(g => ({ ...g, pieces: [...g.pieces] })), pieces: p?.pieces.map(piece => { const g = p.groups.find(g => g.pieces.includes(piece.id))!; if (p.sphere && piece.face) {
+        const target = targetPosition(piece.face, p.sphere);
+        return { id:piece.id, sides:piece.face.corners.length, target:{ ...project(target,this.view), z:target.z },
+          screen:project(isGroupPlaced(g) ? target : trayPosition(g,this.view.width<this.view.height),this.view) };
+      }
+      return { ...piece, screen: project(pieceCenter(piece, g), this.view) }; }) };
   }
   destroy(): void {
     if (this.disposed) return;
-    this.cancelDrag(); this.saveProgress(); this.disposed = true; this.generation++;
+    this.cancelDrag(); this.disposed = true; this.generation++;
     this.lifetime.abort(); this.hyaImports.destroy(); this.observer.disconnect(); this.unregisterSession?.(); this.audio.dispose(); this.scene?.destroy(); this.hudWorld.destroy(); this.atlas?.destroy(); this.video?.destroy(); this.hya?.destroy(); this.crystal?.destroy(); this.engine.destroy(); this.restorePointerCapture();
     void this.saves.flush().then(() => this.saveBackend.dispose()).catch(() => {});
   }

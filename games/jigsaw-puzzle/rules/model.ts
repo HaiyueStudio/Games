@@ -1,12 +1,13 @@
+import { arrangeSphere, createSpherePuzzle, defaultSphere, type SphereFace, type SphereState } from './sphere';
 import { impactFracture, refinedImpactFracture, radialImpactFracture, voronoiCells, shareEdge } from './glass';
-export type CutStyle = 'classic' | 'glass';
+export type CutStyle = 'classic' | 'glass' | 'sphere';
 export type GlassPattern = 'impact' | 'impact-v2' | 'impact-v3' | 'voronoi';
 export interface Point { x: number; y: number }
-export interface Piece { id: number; row: number; col: number; center: Point; edges: readonly [number, number, number, number]; polygon?: Point[]; neighbors?: number[] }
+export interface Piece { id: number; row: number; col: number; center: Point; edges: readonly [number, number, number, number]; polygon?: Point[]; neighbors?: number[]; face?: SphereFace }
 export interface Group extends Point { id: number; angle: number; pieces: number[]; order: number }
 export interface Puzzle {
   rows: number; cols: number; width: number; height: number; cellWidth: number; cellHeight: number;
-  allowRotation: boolean; pieces: Piece[]; groups: Group[]; moves: number; cutStyle: CutStyle; glassPattern?: GlassPattern; impact?: Point;
+  allowRotation: boolean; pieces: Piece[]; groups: Group[]; moves: number; cutStyle: CutStyle; sphere?: SphereState; glassPattern?: GlassPattern; impact?: Point;
 }
 export interface Bounds { minX: number; minY: number; maxX: number; maxY: number }
 export const normalizeAngle = (angle: number): number => ((angle % 4) + 4) % 4;
@@ -22,8 +23,9 @@ function random(seed: number): () => number {
   let state = seed >>> 0;
   return () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; };
 }
-export function createPuzzle(rows: number, cols: number, aspect: number, allowRotation: boolean, seed: number, cutStyle: CutStyle = 'classic', glassPattern: GlassPattern = 'impact-v3'): Puzzle {
+export function createPuzzle(rows: number, cols: number, aspect: number, allowRotation: boolean, seed: number, cutStyle: CutStyle = 'classic', glassPattern: GlassPattern = 'impact-v3', sphere: SphereState = defaultSphere()): Puzzle {
   if (![rows, cols].every(n => Number.isInteger(n) && n >= 1 && n <= 12) || !Number.isFinite(aspect) || aspect <= 0) throw new Error('Invalid puzzle dimensions');
+  if (cutStyle === 'sphere') return createSpherePuzzle(rows, cols, sphere, seed);
   const width = Math.min(600, 450 * aspect), height = width / aspect;
   const cellWidth = width / cols, cellHeight = height / rows, rng = random(seed);
   const pieces: Piece[] = [];
@@ -68,7 +70,7 @@ export function areNeighbors(puzzle: Puzzle, i: number, j: number): boolean {
 }
 export function isGroupPlaced(group: Group): boolean { return group.angle === 0 && Math.hypot(group.x, group.y) < 1e-6; }
 export function placedPieces(puzzle: Puzzle): number { return puzzle.groups.filter(isGroupPlaced).reduce((sum, group) => sum + group.pieces.length, 0); }
-export function isPuzzleComplete(puzzle: Puzzle): boolean { return puzzle.groups.length === 1 && (puzzle.cutStyle !== 'glass' || isGroupPlaced(puzzle.groups[0]!)); }
+export function isPuzzleComplete(puzzle: Puzzle): boolean { return puzzle.sphere ? puzzle.groups.every(isGroupPlaced) : puzzle.groups.length === 1 && (puzzle.cutStyle !== 'glass' || isGroupPlaced(puzzle.groups[0]!)); }
 export function scatter(puzzle: Puzzle, seed: number): void {
   const rng = random(seed), ids = puzzle.pieces.map(p => p.id);
   for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [ids[i], ids[j]] = [ids[j]!, ids[i]!]; }
@@ -93,6 +95,7 @@ export function groupCenter(puzzle: Puzzle, group: Group): Point {
 }
 /** Pack the current rigid groups from their local bounds, independent of previous positions. */
 export function arrangeGroups(puzzle: Puzzle, aspect = 1.55): void {
+  if (puzzle.sphere) { arrangeSphere(puzzle); return; }
   const padding = Math.min(puzzle.cellWidth, puzzle.cellHeight) * .3;
   const gap = Math.max(12, Math.min(puzzle.cellWidth, puzzle.cellHeight) * .14);
   const items = puzzle.groups.filter(group => puzzle.cutStyle !== 'glass' || !isGroupPlaced(group)).map(group => {

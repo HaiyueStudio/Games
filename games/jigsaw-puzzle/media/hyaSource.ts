@@ -1,6 +1,7 @@
 import { HYA_IMAGE_EFFECTS_EXTENSION_ID, HYA_PARTICLE_DYNAMICS_EXTENSION_ID, decodeHyaDataUri, encodeHyaDataUri, parseAnimation, type ParsedAnimation } from '@haiyue/animation-spec';
 import { MAX_NATIVE_HYA_BYTES, type SavedHya } from './settings';
-import { planHyaRendering } from './hyaAdmission';
+import { checkShaderImages } from './shaderImages';
+import { HYA_INTERMEDIATE_BYTE_LIMIT, planHyaRendering, shaderPlaybackLimit } from './hyaAdmission';
 import { decodeWallpaper, isShaderProject, puzzleShader, SHADER_EFFECT, shaderRegistry } from './hyaShader';
 import { HYA_DOCUMENT_LIMITS, hyaBuffer } from './hyaImportProtocol';
 
@@ -31,7 +32,12 @@ export function validateHyaWallpaper(animation: ParsedAnimation): ParsedAnimatio
     if (resource.type === 'audio' && /^data:audio\/(mpeg|mp3|ogg|wav|webm);base64,[A-Za-z0-9+/]+={0,2}$/.test(resource.uri)) continue;
     throw new Error('HYA 素材必须使用内嵌图片或音频');
   }
-  planHyaRendering(animation);
+  const plan = planHyaRendering(animation);
+  if (shader) {
+    const limit = shaderPlaybackLimit(shader, 4096);
+    const playback = limit < Math.max(plan.width, plan.height) ? planHyaRendering(animation, limit) : plan;
+    checkShaderImages(shader, animation.resources, HYA_INTERMEDIATE_BYTE_LIMIT - playback.intermediateBytes);
+  }
   return animation;
 }
 export function saveHyaWallpaper(bytes: Uint8Array): SavedHya {

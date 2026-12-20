@@ -1,7 +1,27 @@
-import { GameSaveService, type GameSaveBackend } from '@haiyue/engine/save';
-import { SingleSlotGameSave, type AutoSaveStatus } from '../../save/SingleSlotGameSave';
+import { GameSaveService, type GameSaveBackend, type GameSaveEnvelope } from '@haiyue/engine/save';
+import { SINGLE_SLOT_SAVE_ID, type AutoSaveStatus } from '../../save/SingleSlotGameSave';
 import { isSavedHya, isSavedVideo, type SavedHya, type SavedVideo } from '../media/settings';
 import { isJigsawProgressData, isJigsawSaveData, type JigsawProgressData, type JigsawSaveData, type JigsawSavedImage } from './saveState';
+
+const GAME_ID = 'jigsaw-puzzle';
+export type JigsawSaveStatus = AutoSaveStatus | 'conflict';
+class SaveConflict extends Error {}
+
+// The engine revision also covers moves on the same image. The checksum distinguishes
+// a deleted and re-created slot that happens to have the same revision.
+function version(slot: GameSaveEnvelope | null): string | null {
+  if (!slot) return null;
+  const mediaId = (slot.data as Partial<JigsawProgressData> | null)?.mediaId;
+  return JSON.stringify([slot.revision, slot.integrity?.checksum, slot.createdAt, mediaId]);
+}
+
+let localQueue = Promise.resolve();
+async function exclusive<T>(operation: () => Promise<T>): Promise<T> {
+  if (globalThis.navigator?.locks) return await navigator.locks.request('haiyue:jigsaw-puzzle:autosave', operation);
+  const job = localQueue.then(operation);
+  localQueue = job.then(() => {}, () => {});
+  return job;
+}
 
 interface Media { image: JigsawSavedImage; video?: SavedVideo; animation?: SavedHya }
 type Stored = JigsawSaveData | JigsawProgressData;
@@ -14,7 +34,8 @@ function isMedia(value: unknown): value is Media {
 }
 /** Engine envelopes retain immutable media once; frequent moves write only small progress references. */
 export class JigsawSave {
-  private readonly progress: SingleSlotGameSave<Stored>;
+  private readonly progress: GameSaveService<Stored>;
+  private observed: string | null = null;
   private readonly media: GameSaveService<Media>;
   private cached: { id: string; data: Media } | undefined;
   private blocked: unknown;
@@ -22,16 +43,22 @@ export class JigsawSave {
   private revision = 0;
   private mediaWrites = 0;
   private progressWrites = 0;
-  private readonly options: { backend: GameSaveBackend; onStatus?: (status: AutoSaveStatus) => void };
-  constructor(options: { backend: GameSaveBackend; onStatus?: (status: AutoSaveStatus) => void }) {
+  private readonly options: { backend: GameSaveBackend; onStatus?: (status: JigsawSaveStatus) => void };
+  constructor(options: { backend: GameSaveBackend; onStatus?: (status: JigsawSaveStatus) => void }) {
     this.options = options;
-    this.progress = new SingleSlotGameSave({ gameId: 'jigsaw-puzzle', name: '星拼图进度', backend: options.backend, validateData: (v): v is Stored => isJigsawProgressData(v) || isJigsawSaveData(v) });
+    this.progress = new GameSaveService<Stored>({ gameId: GAME_ID, dataVersion: 1, maxSlots: 1, backend: options.backend, validateData: (v): v is Stored => isJigsawProgressData(v) || isJigsawSaveData(v) });
     this.media = new GameSaveService<Media>({ gameId: 'jigsaw-puzzle-media', dataVersion: 1, maxSlots: 2, backend: options.backend, validateData: isMedia });
   }
-  async load(): Promise<JigsawSaveData | null> {
-    await this.flush();
+  load(): Promise<JigsawSaveData | null> {
+    return exclusive(() => this.read());
+  }
+  private async read(): Promise<JigsawSaveData | null> {
     try {
-      const stored = await this.progress.load(); let result: JigsawSaveData | null = stored as JigsawSaveData | null;
+      const envelope = await this.progress.load(SINGLE_SLOT_SAVE_ID);
+      this.observed = version(envelope);
+      this.cached = undefined;
+      const stored = envelope?.data;
+      let result = (stored ?? null) as JigsawSaveData | null;
       if (stored && isJigsawProgressData(stored)) {
         const saved = await this.media.load(stored.mediaId);
         if (!saved || saved.data.image.width !== stored.image.width || saved.data.image.height !== stored.image.height) throw new Error('拼图素材存档缺失或尺寸不匹配');
@@ -40,17 +67,36 @@ export class JigsawSave {
         result = { ...state, ...saved.data };
       }
       this.blocked = undefined; this.options.onStatus?.(result ? 'saved' : 'idle'); return result;
-    } catch (error) { this.blocked = error; this.options.onStatus?.('error'); throw error; }
+    } catch (error) {
+      // An explicit reset may clear this exact unreadable revision, never a newer save.
+      this.blocked = error; this.options.onStatus?.('error');
+      this.observed = await this.currentVersion().catch(() => 'unreadable');
+      throw error;
+    }
+  }
+  private async currentVersion() {
+    return version(await this.options.backend.read(GAME_ID, SINGLE_SLOT_SAVE_ID));
+  }
+  private async checkVersion() {
+    // A realm-local queue can protect a memory backend, never a shared IndexedDB slot.
+    if (this.options.backend.capabilities.persistent && !globalThis.navigator?.locks)
+      throw new Error('浏览器无法锁定跨页面存档');
+    if (await this.currentVersion() !== this.observed) {
+      this.blocked = new SaveConflict('拼图存档已在其他页面更新');
+      throw this.blocked;
+    }
   }
   save(data: JigsawSaveData): void { void this.saveNow(data).catch(() => {}); }
   saveNow(data: JigsawSaveData): Promise<void> {
     if (this.blocked) return Promise.reject(this.blocked);
     const revision = ++this.revision; this.options.onStatus?.('saving');
-    const job = this.tail.then(() => this.write(data)).then(() => { if (revision === this.revision) this.options.onStatus?.('saved'); });
-    this.tail = job.catch(error => { if (revision === this.revision) this.options.onStatus?.('error'); console.warn('[jigsaw save]', error); });
+    const job = exclusive(() => this.write(data)).then(() => { if (revision === this.revision) this.options.onStatus?.('saved'); });
+    this.tail = job.catch(error => { if (revision === this.revision) this.options.onStatus?.(error instanceof SaveConflict ? 'conflict' : 'error'); console.warn('[jigsaw save]', error); });
     return job;
   }
   private async write(data: JigsawSaveData): Promise<void> {
+    if (this.blocked) throw this.blocked;
+    await this.checkVersion();
     const cached = this.cached;
     const same = cached && cached.data.image.width === data.image.width && cached.data.image.height === data.image.height && cached.data.image.dataUrl === data.image.dataUrl && cached.data.video?.dataUrl === data.video?.dataUrl && cached.data.animation?.dataUrl === data.animation?.dataUrl;
     const id = same ? cached.id : crypto.randomUUID();
@@ -62,12 +108,22 @@ export class JigsawSave {
     }
     const { image, video: _video, animation: _animation, ...state } = data;
     try {
-      await this.progress.saveNow({ ...state, storage: 'jigsaw-progress@2', mediaId: id, image: { width: image.width, height: image.height } }); this.progressWrites++;
+      const committed = await this.progress.save({ saveId: SINGLE_SLOT_SAVE_ID, name: '星拼图进度', kind: 'autosave',
+        data: { ...state, storage: 'jigsaw-progress@2', mediaId: id, image: { width: image.width, height: image.height } } });
+      this.observed = version(committed); this.progressWrites++;
     } catch (error) { if (!same) await this.media.delete(id).catch(() => {}); throw error; }
     this.cached = { id, data: media };
-    if (!same && cached) await this.media.delete(cached.id);
+    // Failure to reclaim the previous slot must not report an already committed save as failed.
+    if (!same && cached) await this.media.delete(cached.id).catch(error => console.warn('[jigsaw media cleanup]', error));
   }
-  async clear(): Promise<void> { await this.flush(); await this.progress.clear(); for (const slot of await this.media.list()) await this.media.delete(slot.saveId); this.cached = undefined; this.blocked = undefined; }
+  clear(): Promise<void> {
+    return exclusive(async () => {
+      await this.checkVersion();
+      await this.progress.delete(SINGLE_SLOT_SAVE_ID);
+      this.observed = null; this.cached = undefined; this.blocked = undefined;
+      for (const slot of await this.media.list()) await this.media.delete(slot.saveId);
+    });
+  }
   async flush(): Promise<void> { await this.tail; }
   snapshot() { return { mediaWrites: this.mediaWrites, progressWrites: this.progressWrites }; }
 }

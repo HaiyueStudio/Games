@@ -112,7 +112,9 @@ export class WallpaperAtlas {
       { binding: 4, resource: texture.createView() },
     ] });
   }
+  get revision() { return this.frame; }
   uv(index: number): readonly [number, number, number, number] {
+    if (this.puzzle.sphere) index = 0;
     const r = this.colorRegions[index]!; return [r.x / this.texture.width, r.y / this.texture.height, (r.x + r.width) / this.texture.width, (r.y + r.height) / this.texture.height];
   }
   setCrystal(texture?: GPUTexture): void {

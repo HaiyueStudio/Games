@@ -33,7 +33,10 @@ if(typeof GPUDevice!=='undefined'){
   resource.destroy=()=>{if(!destroyed){destroyed=true;stats.live--;}destroy();};return resource;
  };
  const createBuffer=GPUDevice.prototype.createBuffer;
- GPUDevice.prototype.createBuffer=function(descriptor){const resource=createBuffer.call(this,descriptor);return descriptor.label?.startsWith('Jigsaw ')?trackJigsaw(resource,'buffers'):resource;};
+ GPUDevice.prototype.createBuffer=function(descriptor){
+  if(descriptor.label==='Jigsaw HYA import poster')window.__jigsawGpu.posterBytes=descriptor.size;
+  const resource=createBuffer.call(this,descriptor);return descriptor.label?.startsWith('Jigsaw ')?trackJigsaw(resource,'buffers'):resource;
+ };
  const createTexture=GPUDevice.prototype.createTexture;
  GPUDevice.prototype.createTexture=function(descriptor){
   const texture=createTexture.call(this,descriptor);
@@ -1430,16 +1433,17 @@ async function jigsawControls({evaluate,cdp}) {
     await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',...p,button:'left',buttons:0,clickCount:1});await delay(120);
   };
   const press=async id=>{const n=await node(id);assert.ok(n?.visible,'visible jigsaw control '+id);await click({x:n.rect.x+n.rect.width/2,y:n.rect.y+n.rect.height/2});};
-  const open=async panel=>{const current=await evaluate('__jigsaw.ui.panel');if(current===panel)return;if(current)await press('close-panel');if(panel==='media'){await press('menu');await press('media');}else await press(panel);};
+  const open=async panel=>{const current=await evaluate('__jigsaw.ui.panel');if(current===panel)return;if(current)await press('close-panel');if(panel==='media'||panel==='setup'){await press('menu');await press(panel==='setup'?'new-game':'media');}else await press(panel);};
   const button=async id=>{
-    if(['restart','upload'].includes(id))await open('menu');
+    if(id==='restart')await open('setup');
+    else if(id==='upload')await open('menu');
     else if(['motion','export'].includes(id))await open('media');
     else if(!['continue','close-panel'].includes(id)&&await evaluate('__jigsaw.ui.panel'))await press('close-panel');
     await press(id);
     if(['motion','export'].includes(id)&&await evaluate('__jigsaw.ui.panel'))await press('close-panel');
   };
   const choose=async(id,value)=>{
-    await open(['language','skin'].includes(id)?'settings':['cut','effect','speed','intensity'].includes(id)?'media':'menu');await press(id);
+    await open(['language','skin'].includes(id)?'settings':['effect','speed','intensity'].includes(id)?'media':'setup');await press(id);
     let n=await node(id);const index=n.options.findIndex(o=>o.value===value);assert.ok(index>=0,'jigsaw option '+value);
     const desired=Math.min(index*n.optionHeight,n.maxScrollY);
     if(desired!==n.scrollY){await cdp.call('Input.dispatchMouseEvent',{type:'mouseWheel',x:n.rect.x+15,y:n.popupRect.y+10,deltaX:0,deltaY:desired-n.scrollY});await delay(100);n=await node(id);}
@@ -1630,6 +1634,21 @@ await run('jigsaw-play','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1
   await controls.choose('mode','rotate');await button('开始新拼图');
   await until('__jigsaw.allowRotation && !__jigsaw.busy && __jigsaw.groups.length===4','rotation puzzle');
   await button('−');await button('−');
+  const original=await state();
+  for(const interrupt of ['blur','pointercancel']){
+    const from=original.pieces[0].screen;
+    await evaluate('document.addEventListener("pointerdown",e=>window.__dragId=e.pointerId,{once:true,capture:true})');
+    await drag(from,{x:from.x+30,y:from.y+20},false);await key('KeyR');
+    check(await evaluate('__jigsaw.dragging && __jigsaw.moves==='+ (original.moves+1)),'rotation applied during drag');
+    await evaluate(interrupt==='blur'?'window.dispatchEvent(new Event("blur"))':'document.querySelector("canvas").dispatchEvent(new PointerEvent("pointercancel",{pointerId:__dragId,bubbles:true}))');
+    if(interrupt==='blur')await evaluate('window.dispatchEvent(new Event("focus"))');
+    await mouse('mouseReleased',from);
+    check(JSON.stringify(committed(await state()))===JSON.stringify(committed(original)),interrupt+' restores rotation, moves, order and position');
+  }
+  const panStart={x:original.view.x+12,y:original.view.y+12};
+  await drag(panStart,{x:panStart.x+15,y:panStart.y+10});
+  check((await state()).view.center.x!==original.view.center.x && (await state()).saves.progressWrites===original.saves.progressWrites,'desk panning does not save a move');
+  await drag({x:panStart.x+15,y:panStart.y+10},panStart);
   // Use only normal pointer/key input to orient pieces before joining them.
   for(let id=0;id<4;id++) {
     s=await state();await click(s.pieces[id].screen);
@@ -1664,12 +1683,12 @@ await run('jigsaw-play','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1
   await until('!__jigsaw.busy && __gameHud.nodes.some(n=>n.text.includes("图片无法读取"))','invalid image message');
   check(JSON.stringify((await state()).groups)===JSON.stringify(uploaded.groups) && (await state()).image.height===900,'invalid upload preserves the current puzzle');
   await reloadSaved('uploaded local image and its puzzle restore after reload; invalid upload leaves the save intact');
-  const committedGroups=(await state()).groups.map(({order,...g})=>g);
+  const committedGroups=committed(await state());
   const pending=(await state()).pieces[0].screen;
   await drag(pending,{x:pending.x+30,y:pending.y+20},false);
   check((await state()).dragging,'save test starts an uncommitted drag');
   await cdp.call('Page.reload');await until('window.__jigsaw?.ready && !__jigsaw.busy','interrupted drag restored');
-  check(JSON.stringify((await state()).groups.map(({order,...g})=>g))===JSON.stringify(committedGroups),'reloading during a drag restores committed positions');
+  check(JSON.stringify(committed(await state()))===JSON.stringify(committedGroups),'reloading during a drag restores positions, moves and stacking order');
   await click((await state()).pieces[0].screen);await delay(5100);
   for(const [width,height] of [[390,844],[844,390],[320,640]]) {
     await cdp.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});await delay(250);
@@ -1695,6 +1714,57 @@ await run('jigsaw-play','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1
   check(await evaluate('document.querySelectorAll("canvas").length===1 && !document.querySelector("button,select")'),'all visible controls stay in Engine GUI after restart/upload');
   await reloadSaved('144-piece uploaded puzzle restores every piece after reopening');
   check(await evaluate('__jigsaw.rows===12 && __jigsaw.cols===12 && __jigsaw.allowRotation'),'Engine save restores row/column and rotation preferences');
+});
+
+await run('jigsaw-sphere','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1042},async({evaluate,until,check,cdp})=>{
+  await until('window.__jigsaw?.ready && !__jigsaw.busy','initial puzzle');
+  const controls=await jigsawControls({evaluate,cdp}),state=()=>evaluate('__jigsaw');
+  const size=async(width,height)=>{await cdp.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});await delay(250);};
+  const shot=async name=>{await delay(200);const png=await cdp.call('Page.captureScreenshot',{format:'png'});writeFileSync(resolve(output,'jigsaw-sphere-'+name+'.png'),Buffer.from(png.result.data,'base64'));};
+  const mouse=(type,p,buttons=0)=>cdp.call('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:type==='mouseMoved'?'none':'left',buttons,clickCount:1});
+  await size(1440,900);
+  await controls.choose('cut','sphere');
+  check(await evaluate('["sphere-count","guidance","restart"].every(id=>__gameHud.nodes.some(n=>n.id===id&&n.visible))&&!__gameHud.nodes.some(n=>["rows","cols","mode"].includes(n.id)&&n.visible)'),'sphere settings replace planar settings');
+  await shot('setup');await controls.press('back');
+  check((await state()).ui.panel==='menu' && (await state()).cutStyle==='classic','back preserves the original puzzle');
+  await controls.button('restart');
+  await until('!__jigsaw.busy && __jigsaw.sphere?.count===32','32 curved tiles');
+  const first=await state();
+  check(first.pieces.filter(p=>p.sides===5).length===12 && first.pieces.filter(p=>p.sides===6).length===20,'twelve pentagons and twenty hexagons');
+  await shot('wood');
+  const center=first.board.center, to={x:center.x+110,y:center.y-50};
+  await mouse('mousePressed',center,1);await mouse('mouseMoved',to,1);await mouse('mouseReleased',to);
+  check((await state()).sphere.yaw!==first.sphere.yaw && (await state()).placed===0,'dragging turns the globe without placing tiles');
+  const place=async id=>{
+    let piece=(await state()).pieces[id];
+    await mouse('mousePressed',piece.screen,1);
+    piece=(await state()).pieces[id];
+    assert.ok(piece.target.z>0 && await evaluate('__jigsaw.selected==='+id),'guided tile is reachable '+id);
+    await mouse('mouseMoved',piece.target,1);await mouse('mouseReleased',piece.target);
+  };
+  const back=(await state()).pieces.find(p=>p.target.z<-.2);
+  await place(back.id);await until('__jigsaw.placed===1 && __jigsaw.saveStatus==="saved"','snap on previously hidden hemisphere');
+  const saved=await state();
+  await cdp.call('Page.reload');await until('window.__jigsaw?.sphere && !__jigsaw.busy','restore globe');
+  check(await evaluate('__jigsaw.placed===1 && __jigsaw.moves===1') && JSON.stringify((await state()).sphere)===JSON.stringify(saved.sphere),'globe angle, moves and progress restored');
+  await controls.choose('skin','crystal');await controls.button('close-panel');
+  await controls.choose('effect','aurora');await controls.button('close-panel');
+  const frame=(await state()).atlas.frames;await until('__jigsaw.atlas.frames>'+frame+'+3','shared live effect advances');
+  await shot('crystal');await size(390,844);
+  check(await evaluate('__jigsaw.pieces.every(p=>p.screen.x>=0&&p.screen.x<=390&&p.screen.y>=__jigsaw.view.y&&p.screen.y<=__jigsaw.view.y+__jigsaw.view.height)'),'portrait trays keep every piece reachable');
+  await shot('portrait');await size(1440,900);
+  for(const p of first.pieces)if(p.id!==back.id)await place(p.id);
+  await until('__jigsaw.complete && __jigsaw.placed===32','whole sphere');
+  check(await evaluate('__jigsaw.moves===32 && __gameHud.nodes.some(n=>n.id==="progress"&&n.text.includes("100%"))'),'completed globe reaches 100%');
+  await shot('complete');
+  await controls.choose('sphere-count',92);await controls.choose('guidance',false);await controls.button('restart');
+  await until('!__jigsaw.busy && __jigsaw.sphere?.count===92','fine sphere');
+  check(await evaluate('!__jigsaw.sphere.guided && __jigsaw.placed===0 && __jigsaw.pieces.length===92'),'manual 92-piece game resets the globe');
+  await shot('fine');
+  await controls.choose('cut','classic');await controls.button('restart');
+  await until('!__jigsaw.busy && __jigsaw.cutStyle==="classic"','switch back to classic');
+  await evaluate('dispatchEvent(new PageTransitionEvent("pagehide",{persisted:false}))');
+  check(await evaluate('__jigsawGpu.textures.live===0 && __jigsawGpu.buffers.live===0'),'globe and wallpaper release all GPU resources');
 });
 
 await run('jigsaw-impact','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1042},async({evaluate,until,check,cdp})=>{
@@ -1754,7 +1824,16 @@ await run('jigsaw-impact','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed
   await capture('jigsaw-impact-complete');await capture('jigsaw-glass-fused');
   await until('__jigsaw.saveStatus==="saved"','fused pane saved');await cdp.call('Page.reload');await until('window.__jigsaw?.ready && !__jigsaw.busy','completed pane restored');
   check(await evaluate('__jigsaw.complete && __jigsaw.fusion.phase==="whole" && __jigsaw.fusion.starts===0 && __jigsaw.atlas.composite==="whole"'),'restoring completed progress shows seamless glass without replaying the effect');
+  await cdp.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+  await controls.choose('skin','crystal');await controls.button('close-panel');await delay(200);
+  const fusedIdle=await state();
+  await until('__jigsaw.art.lightFrames>'+fusedIdle.art.lightFrames+'+8','crystal desk animates beside fused glass');
+  check((await state()).atlas.frames===fusedIdle.atlas.frames,'placed static pane skips crystal-only redraws');
   await drag(0,{x:60,y:0});check(!(await state()).complete,'an assembled pane outside its target is not complete');
+  const displaced=await state();
+  await until('__jigsaw.atlas.frames>'+displaced.atlas.frames+'+4','displaced glass reflects live crystal lighting');
+  await controls.choose('skin','wood');await controls.button('close-panel');
+  await cdp.call('Emulation.setEmulatedMedia',{features:[]});
   check(await evaluate('__jigsaw.fusion.phase==="whole"'),'moving fused glass does not bring back internal cracks');
   await until('__jigsaw.saveStatus==="saved"','glass progress saved');const saved=await state();await cdp.call('Page.reload');await until('window.__jigsaw?.ready && !__jigsaw.busy','glass restored');
   check(JSON.stringify((await state()).groups)===JSON.stringify(saved.groups)&&(await state()).glassPattern==='impact-v3','continuous radial cuts and their displaced rigid groups restore unchanged');
@@ -1908,7 +1987,13 @@ await run('jigsaw-shader-feedback','games/jigsaw-puzzle/index.html',{gamepadVeri
   const {feedbackShaderFixture}=await import('../games/test/fixtures/jigsaw/shader-hya.mjs');
   const sample=process.env.JIGSAW_CONTINUOUS_SAMPLE?.trim();
   const file=sample?resolve(sample):resolve(output,'shader-feedback.hya');
-  if(!sample)writeFileSync(file,new Uint8Array(feedbackShaderFixture()));
+  if(!sample){
+    const {encodePng}=await import('./wallpaper-engine/formats.mjs');
+    writeFileSync(file,new Uint8Array(feedbackShaderFixture((shader,document)=>{
+      document.resources.push({id:'unused',type:'image',mimeType:'image/png',uri:'data:image/png;base64,'+encodePng(5000,32,Buffer.alloc(5000*32*4)).toString('base64')});
+      shader.textures.push({id:'unused',dimension:'2d',resources:['unused']});
+    })));
+  }
   if(!existsSync(file))throw new Error('Missing continuous shader sample: '+file);
   const doc=await cdp.call('DOM.getDocument'),input=await cdp.call('DOM.querySelector',{nodeId:doc.result.root.nodeId,selector:'#image-upload'});
   await cdp.call('DOM.setFileInputFiles',{nodeId:input.result.nodeId,files:[file]});
@@ -2212,6 +2297,7 @@ await run('jigsaw-hya-resolution','games/jigsaw-puzzle/index.html',{gamepadVerif
   const document={format:'haiyue-animation',version:'1.0',name:'4K detail fixture',canvas:{width,height,coordinateSystem:'screen-y-down'},duration:10,frameRate:30,endBehavior:'loop',resources:[{id:'detail',type:'image',uri:'data:image/png;base64,'+encodePng(width,height,pixels).toString('base64')}],nodes:[{id:'detail',transform:{position:[width/2,height/2]},components:[{type:'sprite2d',resource:'detail',size:[width,height]}]}]};
   const file=resolve(output,'hya-4k-detail.hya');writeFileSync(file,new Uint8Array(encodeAnimationBinary(document)));const doc=await cdp.call('DOM.getDocument'),input=await cdp.call('DOM.querySelector',{nodeId:doc.result.root.nodeId,selector:'#image-upload'});await cdp.call('DOM.setFileInputFiles',{nodeId:input.result.nodeId,files:[file]});await until('!__jigsaw.busy&&!!__jigsaw.hya','4K detail fixture loaded');
   check(await evaluate('__jigsaw.hya.width===4096&&__jigsaw.image.width===1400'),'native HYA retains 4K picture pixels while the save poster stays small');
+  check(await evaluate('__jigsaw.image.height===700 && __jigsawGpu.posterBytes===5632*700'),'GPU scales the 4K poster before allocating the aligned readback buffer');
   const contrast=png=>{const y=Math.floor(png.height/2),values=[];for(let x=Math.floor(png.width*.2);x<Math.floor(png.width*.8);x++)values.push(png.data[(y*png.width+x)*4]);const mean=values.reduce((s,v)=>s+v,0)/values.length;return Math.sqrt(values.reduce((s,v)=>s+(v-mean)**2,0)/values.length);};
   // A minified stripe pattern can have high contrast from aliasing. Compare reconstructed source pixels.
   const error=png=>{let sum=0,count=0;const row=Math.floor(png.height/2)*png.width*4;for(let x=Math.floor(width*.2);x<Math.floor(width*.8);x++){const sample=(x+.5)*png.width/width-.5,index=Math.floor(sample),fraction=sample-index,value=png.data[row+index*4]*(1-fraction)+png.data[row+(index+1)*4]*fraction;sum+=Math.abs(value-(x%4<2?10:240));count++;}return sum/count;};
@@ -2230,6 +2316,7 @@ await run('jigsaw-hya-resolution','games/jigsaw-puzzle/index.html',{gamepadVerif
 });
 
 await run('jigsaw-ui','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1042},async({evaluate,until,check,cdp})=>{
+  await cdp.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
   await until('window.__jigsaw?.ready && !__jigsaw.busy','star jigsaw ready');
   const controls=await jigsawControls({evaluate,cdp}), state=()=>evaluate('__jigsaw');
   const positions=async()=>JSON.stringify((await state()).groups);
@@ -2239,7 +2326,7 @@ await run('jigsaw-ui','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:104
   check(await evaluate('__gameHud.nodes.filter(n=>n.visible&&n.type==="GuiLabel").every(n=>n.id==="progress")'),'main screen has only progress copy and no footer instructions');
   check(await evaluate('__gameHud.nodes.some(n=>n.id==="game-title"&&n.visible)&&__gameHud.nodes.filter(n=>n.id==="menu"||n.id==="settings").every(n=>n.visible)'),'art lettering and two icon buttons are visible');
   const before=await positions();await controls.open('menu');
-  check(await evaluate('["continue","restart","rows","cols","mode","upload"].every(id=>__gameHud.nodes.some(n=>n.id===id&&n.visible))'),'menu includes continue, new puzzle, grid, mode and upload');
+  check(await evaluate('["continue","new-game","media","upload"].every(id=>__gameHud.nodes.some(n=>n.id===id&&n.visible)) && !__gameHud.nodes.some(n=>["rows","cols","mode","cut"].includes(n.id)&&n.visible)'),'game menu keeps mode parameters behind New game');
   await capture('star-jigsaw-menu-wood');await controls.button('continue');
   check(await positions()===before && (await state()).ui.panel===null,'continue preserves the current puzzle');
   await controls.choose('language','en-US');
@@ -2280,16 +2367,27 @@ await run('jigsaw-ui','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:104
   await controls.open('menu');await capture('star-jigsaw-menu-crystal');await controls.button('continue');
   for(const [width,height] of [[390,844],[844,390],[320,640]]) {
     await cdp.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});await delay(200);
-    for(const panel of ['menu','settings','media']) {
+    for(const panel of ['menu','setup','settings','media']) {
       await controls.open(panel);const nodes=await evaluate('__gameHud.nodes');
       check(nodes.filter(n=>n.visible&&['GuiButton','GuiSelect','GuiLabel','GuiCheckbox'].includes(n.type)).every(n=>n.rect.x>=0&&n.rect.y>=0&&n.rect.x+n.rect.width<=width+.1&&n.rect.y+n.rect.height<=height+.1),`${panel} fits ${width}x${height}`);
       await capture(`star-jigsaw-${panel}-${width}x${height}`);await controls.button('close-panel');
     }
     await capture(`star-jigsaw-crystal-${width}x${height}`);
   }
-  await controls.choose('rows',3);await controls.choose('cols',3);await controls.choose('mode','rotate');await controls.button('restart');
+  await controls.open('setup');
+  check(await evaluate('["rows","cols","mode","cut","restart"].every(id=>__gameHud.nodes.some(n=>n.id===id&&n.visible))'),'New game exposes grid, orientation, puzzle type and confirmation');
+  await controls.choose('rows',3);await controls.choose('cols',3);await controls.choose('mode','rotate');
+  await controls.choose('cut','glass');await controls.choose('speed',2);
+  check((await state()).ui.panel==='media' && !(await controls.node('cut')).visible && (await controls.node('cut')).value==='glass','static speed change keeps the media panel and glass draft');
+  for(const effect of ['aurora','none']){
+    await controls.choose('effect',effect);
+    await until('!__jigsaw.busy && __jigsaw.wallpaper.effect==="'+effect+'"','apply '+effect);
+    check((await controls.node('cut')).value==='glass' && (await controls.node('mode')).value==='rotate' &&
+      (await controls.node('rows')).value===3 && (await controls.node('cols')).value===3 && await positions()===before,'effect changes preserve draft and live puzzle');
+  }
+  await controls.button('restart');
   await until('__jigsaw.rows===3&&__jigsaw.cols===3&&__jigsaw.allowRotation&&!__jigsaw.busy','menu starts requested puzzle');
-  check((await state()).groups.length===9 && (await state()).ui.panel===null,'new puzzle applies grid and mode and closes the menu');
+  check((await state()).groups.length===9 && (await state()).cutStyle==='glass' && (await state()).ui.panel===null,'new puzzle applies grid, cut and mode and closes the menu');
   await until('__jigsaw.saveStatus==="saved"','new game committed');const saved=await positions();
   await controls.choose('language','en-US');await controls.button('close-panel');await delay(150);
   await cdp.call('Page.reload');await until('window.__jigsaw?.ready && !__jigsaw.busy','restored UI');
@@ -2302,6 +2400,30 @@ await run('jigsaw-ui','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:104
 
 await run('jigsaw-save-unavailable','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1042},async({evaluate,until,check,cdp})=>{
   await until('window.__jigsaw?.ready && !__jigsaw.busy','initial puzzle');
+  // Two independent JS realms sharing the same real IndexedDB and origin lock.
+  await evaluate(`(() => {
+    const peer = window.__peer = document.createElement('iframe');
+    peer.style.cssText = 'position:absolute;top:0;left:0;width:640px;height:480px;opacity:0;pointer-events:none';
+    peer.src = location.href;
+    document.body.append(peer);
+  })()`);
+  await until('__peer.contentWindow.__jigsaw?.ready && !__peer.contentWindow.__jigsaw.busy','second page reads the same puzzle');
+  check(await evaluate('__peer.contentWindow.__jigsaw.saves.progressWrites===0'),'opening a saved puzzle does not create a competing revision');
+  await evaluate(`(async () => {
+    const peer = __peer.contentWindow, input = peer.document.querySelector('#image-upload');
+    const transfer = new DataTransfer();
+    const image = await (await fetch('../test/fixtures/jigsaw/portrait.svg')).blob();
+    transfer.items.add(new File([image], 'portrait.svg', { type: 'image/svg+xml' }));
+    input.files = transfer.files; input.dispatchEvent(new peer.Event('change'));
+  })()`);
+  await until('__peer.contentWindow.__jigsaw.image.height===900 && !__peer.contentWindow.__jigsaw.busy && __peer.contentWindow.__jigsaw.saveStatus==="saved"','second page replaces the image');
+  const controls=await jigsawControls({evaluate,cdp});
+  await controls.button('scatter');
+  await until('__jigsaw.saveStatus==="conflict"','stale revision rejected');
+  check(await evaluate('__gameHud.nodes.some(n=>n.text.includes("其他页面"))'),'older page explains how to recover from the conflict');
+  await cdp.call('Page.reload');
+  await until('window.__jigsaw?.ready && !__jigsaw.busy && __jigsaw.saveStatus==="saved"','newer puzzle reopens');
+  check(await evaluate('__jigsaw.image.width===500 && __jigsaw.image.height===900'),'newer material survives stale progress and page teardown');
   await cdp.call('Page.addScriptToEvaluateOnNewDocument',{source:'Object.defineProperty(window,"indexedDB",{configurable:true,value:undefined});'});
   await cdp.call('Page.reload');
   await until('window.__jigsaw?.ready && !__jigsaw.busy && __jigsaw.saveStatus==="error"','storage failure is reported');

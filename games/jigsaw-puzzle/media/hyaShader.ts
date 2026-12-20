@@ -116,6 +116,13 @@ export function shaderRegistry(): AnimationExtensionRegistry {
   return extensions;
 }
 
+export function boundTextures(shader: PuzzleShader) {
+  const used = new Set<string>();
+  for (const pass of shader.passes) for (const input of pass.channels)
+    if (input.kind === 'texture') used.add(input.texture);
+  return shader.textures.filter(texture => used.has(texture.id));
+}
+
 export function puzzleShader(document: ParsedAnimation): PuzzleShader | undefined {
   const node = document.nodes.find(n => n.components?.some(c => c.type === SHADER_EFFECT));
   if (!node) return;

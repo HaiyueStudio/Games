@@ -5,6 +5,7 @@ import type { ParsedAnimation } from '@haiyue/animation-spec';
 import { Animation2DComponent, Animation2DRenderSystem, Animation2DSystem, Animation2DExtensionRegistry, AnimationAudioResources, HyaImageEffectsSystem } from '@haiyue/extensions/animation';
 import { HYA_INTERMEDIATE_BYTE_LIMIT, planHyaRendering, shaderPlaybackLimit } from './hyaAdmission';
 import { puzzleShader, SHADER_EFFECT } from './hyaShader';
+import { readPoster } from './poster';
 import { PuzzleShaderPass } from './PuzzleShaderPass';
 
 const LOAD_TIMEOUT_MS = 15000;
@@ -41,7 +42,10 @@ export class HyaWallpaper {
     const extensions = new Animation2DExtensionRegistry(); HyaImageEffectsSystem.register(extensions);
     if (shader) {
       const pass = this.shader = new PuzzleShaderPass(engine.device, this.texture, shader, document.resources, HYA_INTERMEDIATE_BYTE_LIMIT - intermediateBytes);
-      extensions.register({ id: SHADER_EFFECT, create: () => ({ apply: time => pass.apply(this.continuous ? this.elapsed / 1000 : time) }) });
+      extensions.register({ id: SHADER_EFFECT, create: () => ({ apply: time => {
+        if (this.continuous) pass.apply(this.elapsed / 1000);
+        else pass.apply(time, this.elapsed, document.duration);
+      } }) });
     }
     this.animation = new Animation2DComponent(document, { autoplay: false, loop: true, runtimeExtensions: extensions });
     this.scene.addSystem(new Animation2DSystem({ priority: -10, audioResources: this.audio, ...(engine.assetManager ? { assetManager: engine.assetManager } : {}) }), false);
@@ -109,19 +113,8 @@ export class HyaWallpaper {
     void this.audio.unlock().catch(() => {});
     if (this.playing) this.scene.update(this.elapsed, 0);
   }
-  async poster(texture = this.texture, maxDimension?: number): Promise<HTMLCanvasElement> {
-    const width = texture.width, height = texture.height, pitch = Math.ceil(width * 4 / 256) * 256, device = this.target.device;
-    const buffer = device.createBuffer({ label: 'Jigsaw HYA import poster', size: pitch * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    try {
-      const encoder = device.createCommandEncoder(); encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: pitch }, [width, height]); device.queue.submit([encoder.finish()]);
-      await buffer.mapAsync(GPUMapMode.READ); const source = new Uint8Array(buffer.getMappedRange()), pixels = new Uint8ClampedArray(width * height * 4);
-      for (let y = 0; y < height; y++) pixels.set(source.subarray(y * pitch, y * pitch + width * 4), y * width * 4);
-      const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height; canvas.getContext('2d')!.putImageData(new ImageData(pixels, width, height), 0, 0);
-      if (!maxDimension || Math.max(width, height) <= maxDimension) return canvas;
-      const ratio = maxDimension / Math.max(width, height), poster = document.createElement('canvas');
-      poster.width = Math.max(1, Math.round(width * ratio)); poster.height = Math.max(1, Math.round(height * ratio));
-      const context = poster.getContext('2d')!; context.imageSmoothingQuality = 'high'; context.drawImage(canvas, 0, 0, poster.width, poster.height); return poster;
-    } finally { buffer.destroy(); }
+  poster(texture = this.texture, maxDimension?: number): Promise<HTMLCanvasElement> {
+    return readPoster(this.target.device, texture, maxDimension);
   }
   snapshot() { return { disposed: this.disposed, frames: this.frames, width: this.texture.width, height: this.texture.height, time: this.continuous ? this.elapsed / 1000 : this.animation.currentTime, continuous: this.continuous, ...this.animation.runtimeStats, effects: this.effects.map(effect => effect.stats), audio: this.audio.stats }; }
   destroy(): void { if (this.disposed) return; this.disposed = true; this.scene.destroy(); this.shader?.destroy(); this.audio.dispose(); this.target.destroy(); }
