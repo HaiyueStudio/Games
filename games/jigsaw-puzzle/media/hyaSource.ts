@@ -1,7 +1,7 @@
 import { HYA_IMAGE_EFFECTS_EXTENSION_ID, HYA_PARTICLE_DYNAMICS_EXTENSION_ID, decodeHyaDataUri, encodeHyaDataUri, parseAnimation, type ParsedAnimation } from '@haiyue/animation-spec';
 import { MAX_NATIVE_HYA_BYTES, type SavedHya } from './settings';
 import { planHyaRendering } from './hyaAdmission';
-import { isShaderProject, puzzleShader, SHADER_EFFECT, shaderRegistry } from './hyaShader';
+import { decodeWallpaper, isShaderProject, puzzleShader, SHADER_EFFECT, shaderRegistry } from './hyaShader';
 import { HYA_DOCUMENT_LIMITS, hyaBuffer } from './hyaImportProtocol';
 
 const supportedExtensions = new Set<string>([HYA_IMAGE_EFFECTS_EXTENSION_ID, HYA_PARTICLE_DYNAMICS_EXTENSION_ID, SHADER_EFFECT]);
@@ -9,7 +9,8 @@ const supportedExtensions = new Set<string>([HYA_IMAGE_EFFECTS_EXTENSION_ID, HYA
 /** Embedded native HYA with explicitly supported runtime capabilities. */
 export function parseHyaWallpaper(bytes: Uint8Array): ParsedAnimation {
   if (bytes.byteLength > MAX_NATIVE_HYA_BYTES) throw new Error('HYA 动画素材超过 24 MB');
-  const animation = parseAnimation(hyaBuffer(bytes), { extensions: shaderRegistry(), maxInputBytes: MAX_NATIVE_HYA_BYTES, maxMetadataBytes: MAX_NATIVE_HYA_BYTES, ...HYA_DOCUMENT_LIMITS });
+  const animation = decodeWallpaper(hyaBuffer(bytes), buffer => parseAnimation(buffer, {
+    extensions: shaderRegistry(), maxInputBytes: MAX_NATIVE_HYA_BYTES, maxMetadataBytes: MAX_NATIVE_HYA_BYTES, ...HYA_DOCUMENT_LIMITS }));
   return validateHyaWallpaper(animation);
 }
 /** The binary parser owns the format; this host admission can reuse its validated result. */

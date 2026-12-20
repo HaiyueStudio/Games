@@ -165,7 +165,12 @@ export class WallpaperAtlas {
     const pass = encoder.beginRenderPass({ colorAttachments: [{ view: this.texture.createView(), clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }] });
     pass.setPipeline(this.pipeline); pass.setBindGroup(0, this.group); pass.setVertexBuffer(0, this.vertices);
     this.fused = this.puzzle.cutStyle === 'glass' && fusion >= 1;
-    if (this.fused) pass.draw(12, 1, this.puzzle.pieces.length * 6); else pass.draw(this.regions.length * 6);
+    if (this.fused) pass.draw(12, 1, this.puzzle.pieces.length * 6);
+    else {
+      // The last glass quad is invisible until fusion starts. Skip its full-size mask pass.
+      const hiddenPane = this.puzzle.cutStyle === 'glass' && fusion <= 0;
+      pass.draw((this.regions.length - Number(hiddenPane)) * 6);
+    }
     pass.end(); device.queue.submit([encoder.finish()]); this.frame++;
   }
   private videoFrame?: HTMLCanvasElement;

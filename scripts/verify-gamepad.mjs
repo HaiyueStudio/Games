@@ -1898,6 +1898,37 @@ await run('jigsaw-wallpaper','games/jigsaw-puzzle/index.html',{gamepadVerify:1,s
   check(await evaluate('__jigsawGpu.textures.live===0 && __jigsawGpu.buffers.live===0 && __jigsaw.video.paused'),'leaving a dynamic puzzle releases all owned GPU resources and stops its decoder');
 });
 
+await run('jigsaw-shader-feedback','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1042},async({evaluate,until,check,cdp})=>{
+  await until('window.__jigsaw?.ready && !__jigsaw.busy','initial puzzle');
+  const {feedbackShaderFixture}=await import('../games/test/fixtures/jigsaw/shader-hya.mjs');
+  const sample=process.env.JIGSAW_CONTINUOUS_SAMPLE?.trim();
+  const file=sample?resolve(sample):resolve(output,'shader-feedback.hya');
+  if(!sample)writeFileSync(file,new Uint8Array(feedbackShaderFixture()));
+  if(!existsSync(file))throw new Error('Missing continuous shader sample: '+file);
+  const doc=await cdp.call('DOM.getDocument'),input=await cdp.call('DOM.querySelector',{nodeId:doc.result.root.nodeId,selector:'#image-upload'});
+  await cdp.call('DOM.setFileInputFiles',{nodeId:input.result.nodeId,files:[file]});
+  await until('!__jigsaw.busy && (__jigsaw.hya || __jigsaw.importError)','continuous ShaderLab import');
+  const error=await evaluate('__jigsaw.importError');if(error)throw new Error(error);
+  check(await evaluate('__jigsaw.hya.continuous'),'continuous HYA preserves its playback mode');
+  if(sample){
+    const frame=async()=>createHash('sha256').update(await evaluate('__jigsawReadFrame(false)')).digest('hex');
+    const before=await frame();
+    await delay(61000);
+    const time=await evaluate('__jigsaw.hya.time');
+    check(time>60 && before!==await frame(),'continuous shader advances beyond 60 seconds ('+time+' s)');
+  }else{
+    await until('__jigsaw.hya.frames>26 && __jigsaw.hya.time>0.8','feedback across multiple 0.25-second spans');
+    const pixel=await evaluate('__jigsawReadPixel(32,32)');
+    check(pixel.every((v,i)=>Math.abs(v-[64,191,128,255][i])<=1),'two embedded textures and feedback survive all four buffers ('+pixel+')');
+  }
+  const live=await evaluate('[__jigsawGpu.textures.created,__jigsawGpu.buffers.created]');
+  const frames=await evaluate('__jigsaw.hya.frames');
+  await until('__jigsaw.hya.frames>'+frames+'+3','steady state shader frames');
+  check(await evaluate('__jigsawGpu.textures.created==='+live[0]+' && __jigsawGpu.buffers.created==='+live[1]),'shader stages reuse textures and uniforms across frames');
+  await evaluate('dispatchEvent(new PageTransitionEvent("pagehide",{persisted:false}))');
+  check(await evaluate('__jigsawGpu.textures.live===0 && __jigsawGpu.buffers.live===0'),'all shader feedback resources released');
+});
+
 await run('jigsaw-shader','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed:1042},async({evaluate,until,check,cdp})=>{
   await until('window.__jigsaw?.ready && !__jigsaw.busy','initial puzzle');
   const controls=await jigsawControls({evaluate,cdp});
@@ -1923,9 +1954,15 @@ await run('jigsaw-shader','games/jigsaw-puzzle/index.html',{gamepadVerify:1,seed
     await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:click.x+15,y:click.y+9,button:'none',buttons:1});
     await delay(120);
     const down=await evaluate('__jigsawReadPixel(8,8)');
+    const drag=await evaluate('__jigsawReadPixel(24,8)');
     await cdp.call('Input.dispatchMouseEvent',{type:'mouseReleased',x:click.x+15,y:click.y+9,button:'left',buttons:0,clickCount:1});
     await delay(120);
     const up=await evaluate('__jigsawReadPixel(8,8)');
+    await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:view.x+view.width*.78,y:view.y+view.height*.62,button:'none',buttons:0});
+    const afterHover=await evaluate('__jigsaw.hya.frames');
+    await until('__jigsaw.hya.frames>'+afterHover+'+2','released mouse frames');
+    const hover=await evaluate('__jigsawReadPixel(24,8)');
+    check(drag[0]>down[0] && drag[1]<down[1] && drag[2]===255 && hover[0]===drag[0] && hover[1]===drag[1] && hover[2]===0,'shader camera follows a drag and holds still on hover while history accumulates');
     check(Math.abs(down[0]-71)<=1 && Math.abs(down[1]-171)<=1 && down[2]===255 && up[0]===down[0] && up[1]===down[1] && up[2]===0,'shader receives bottom-left click origin and release');
   }
   const first=await frame(false),atlas=await frame(true);await delay(180);

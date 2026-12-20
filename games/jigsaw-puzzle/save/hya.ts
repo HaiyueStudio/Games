@@ -1,5 +1,5 @@
 import { ANIMATION_FORMAT, ANIMATION_VERSION, decodeAnimationBinary, encodeAnimationBinary } from '@haiyue/animation-spec';
-import { shaderRegistry } from '../media/hyaShader';
+import { decodeWallpaper, shaderRegistry } from '../media/hyaShader';
 import { isJigsawSaveData, type JigsawSaveData } from './saveState';
 import { encodeSavedHya, validateHyaWallpaper } from '../media/hyaSource';
 import { HYA_DOCUMENT_LIMITS, MAX_HYA_IMPORT_BYTES, hyaBuffer } from '../media/hyaImportProtocol';
@@ -28,7 +28,7 @@ function readPuzzleSave(document: ReturnType<typeof decodeAnimationBinary>): Jig
 }
 export function decodePuzzleHya(bytes: Uint8Array) {
   if (bytes.byteLength > MAX_HYA_BYTES) throw new Error('HYA 文件超过 60 MB');
-  const document = decodeAnimationBinary(hyaBuffer(bytes), options);
+  const document = decodeWallpaper(hyaBuffer(bytes), buffer => decodeAnimationBinary(buffer, options));
   if (document.extensionsRequired?.includes(JIGSAW_HYA_EXTENSION)) return { kind: 'puzzle' as const, saved: readPuzzleSave(document) };
   validateHyaWallpaper(document);
   return { kind: 'animation' as const, animation: encodeSavedHya(bytes), document };

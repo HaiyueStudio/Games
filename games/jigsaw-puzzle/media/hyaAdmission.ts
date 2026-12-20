@@ -1,9 +1,20 @@
 import { HYA_IMAGE_EFFECTS_EXTENSION_ID, parseHyaImageEffects, type ParsedAnimation } from '@haiyue/animation-spec';
+import { feedbackBuffers, puzzleShader, type PuzzleShader } from './hyaShader';
 
 /** The puzzle host reserves separate color storage for its atlas. These bounds cover the native canvas. */
 export const HYA_INTERMEDIATE_BYTE_LIMIT = 256 * 1024 * 1024;
 export const HYA_BLUR_SAMPLE_LIMIT = 128 * 1024 * 1024;
 export interface HyaRenderPlan { width: number; height: number; intermediateBytes: number; blurSamples: number; staticContent: boolean }
+
+// Share a fixed pixel budget across full-screen passes. Keep the scale stable for
+// the lifetime of the feedback targets, including when resizing or opening preview.
+const SHADER_PIXELS_PER_FRAME = 1280 * 640 * 5;
+export function shaderPlaybackLimit(shader: PuzzleShader, deviceLimit: number): number {
+  const [width, height] = shader.size;
+  const pixels = width * height * shader.passes.length;
+  if (shader.passes.length === 1 || pixels <= SHADER_PIXELS_PER_FRAME) return deviceLimit;
+  return Math.min(deviceLimit, Math.floor(Math.max(width, height) * Math.sqrt(SHADER_PIXELS_PER_FRAME / pixels)));
+}
 
 /** A conservative host promise: node effects and composites can carry their own independent tracks. */
 export function hasStaticHyaContent(document: ParsedAnimation): boolean {
@@ -21,6 +32,8 @@ export function planHyaRendering(document: ParsedAnimation, maxDimension = 4096)
   const width = Math.max(1, Math.round(document.canvas.width * ratio)), height = Math.max(1, Math.round(document.canvas.height * ratio));
   const frameBytes = width * height * 4, staticContent = hasStaticHyaContent(document);
   let intermediateBytes = frameBytes * 2, blurSamples = 0; // color plus lazily prepared depth
+  const shader = puzzleShader(document);
+  if (shader) intermediateBytes += (shader.passes.length - 1 + feedbackBuffers(shader).size) * width * height * 8; // rgba16float
   const extension = document.extensions[HYA_IMAGE_EFFECTS_EXTENSION_ID];
   if (extension) {
     const effects = parseHyaImageEffects(extension);

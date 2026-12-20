@@ -10,10 +10,13 @@ export function isShaderProject(resource: ParsedAnimation['resources'][number]):
     && /^[A-Za-z0-9+/]+={0,2}$/.test(resource.uri.slice(resource.uri.indexOf(',') + 1));
 }
 
+export type ShaderChannel = { kind: 'none' } | { kind: 'buffer'; pass: string } | { kind: 'texture'; texture: string };
+export interface ShaderStage { id: string; wgsl: string; channels: ShaderChannel[] }
 export interface PuzzleShader {
   size: [number, number];
   position?: [number, number];
-  passes: [{ wgsl: string }];
+  textures: { id: string; resources: [string] }[];
+  passes: ShaderStage[];
   parameters: { slot: number; value: number | boolean | string }[];
 }
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -27,18 +30,68 @@ function validValue(p: Record<string, unknown>, v: unknown): boolean {
     && finite(v) && v >= p.min && v <= p.max;
 }
 
-/** This host draws a single full-canvas Image pass directly into the puzzle RTT. */
+const PASS_ORDER = ['buffer-a', 'buffer-b', 'buffer-c', 'buffer-d', 'image'];
+const validId = (v: unknown): v is string => typeof v === 'string' && /^[\w.-]{1,160}$/.test(v);
+
+/** The Image output is the puzzle RTT. Only self/forward references require a previous frame. */
+export function feedbackBuffers(shader: PuzzleShader): Set<string> {
+  const rendered = new Set<string>(), feedback = new Set<string>();
+  for (const stage of shader.passes) {
+    for (const input of stage.channels) if (input.kind === 'buffer' && !rendered.has(input.pass)) feedback.add(input.pass);
+    rendered.add(stage.id);
+  }
+  return feedback;
+}
+
+/** The pinned spec predates the HYA v3 "continue" end tag (3). Only adapt the sixth
+ * numeric field of ShaderLab's compact header. The public parser validates the whole
+ * envelope, and the original bytes remain intact for saving and re-export. */
+export function decodeWallpaper(buffer: ArrayBuffer, decode: (bytes: ArrayBuffer) => ParsedAnimation): ParsedAnimation {
+  if (buffer.byteLength < 64) return decode(buffer);
+  const header = new DataView(buffer);
+  if (header.getUint32(0, true) !== 0x31415948 || header.getUint32(4, true) !== 3 || header.getUint32(8, true) !== 48) return decode(buffer);
+  const prefix = new TextDecoder().decode(new Uint8Array(buffer, 48, Math.min(160, buffer.byteLength - 48)));
+  const match = /^\[\[(?:[\d.eE+-]+,){5}3(?=,\[)/.exec(prefix);
+  if (!match) return decode(buffer);
+  const temporary = buffer.slice(0);
+  new Uint8Array(temporary)[48 + match[0].length - 1] = 48; // ASCII '0' (loop) for the legacy parser only
+  const document = decode(temporary);
+  if (document.extensionsRequired.length !== 1 || document.extensionsRequired[0] !== SHADER_EFFECT || !puzzleShader(document))
+    throw new Error('仅独立 HYA 着色器支持连续播放');
+  return Object.assign({}, document, { backingBuffer: buffer, continuousShader: true });
+}
+
 export function shaderRegistry(): AnimationExtensionRegistry {
   const extensions = new AnimationExtensionRegistry();
   extensions.register({ id: SHADER_EFFECT, validateComponent(c, context) {
     if (c.abi !== 'frame-uniforms-v1' || !pair(c.size) || !c.size.every(n => Number.isInteger(n) && n > 0 && n <= 2048)
       || c.position !== undefined && !pair(c.position)) context.fail('HYA 着色器版本或尺寸无效');
-    const pass = Array.isArray(c.passes) && c.passes.length === 1 && c.passes[0];
-    if (!record(pass) || pass.id !== 'image' || !Array.isArray(c.textures) || c.textures.length
-      || !Array.isArray(pass.channels) || pass.channels.length !== 4 || !pass.channels.every(v => record(v) && v.kind === 'none')
-      || !Array.isArray(pass.dimensions) || pass.dimensions.length !== 4 || !pass.dimensions.every(v => v === '2d'))
-      return context.fail('拼图暂只支持不依赖纹理或 Buffer 的单个 Image 着色器');
-    if (typeof pass.wgsl !== 'string' || !pass.wgsl.trim() || pass.wgsl.length > 1048576) context.fail('HYA 着色器代码无效或过大');
+    if (!Array.isArray(c.textures) || c.textures.length > 20 || !Array.isArray(c.passes) || c.passes.length < 1 || c.passes.length > 5)
+      return context.fail('HYA 着色器纹理或通道数量无效');
+    const textures = new Set<string>(), stages = new Set<string>();
+    for (const texture of c.textures) {
+      if (!record(texture) || !validId(texture.id) || textures.has(texture.id) || texture.dimension !== '2d'
+        || !Array.isArray(texture.resources) || texture.resources.length !== 1 || !validId(texture.resources[0]))
+        return context.fail('HYA 着色器仅支持内嵌二维纹理');
+      textures.add(texture.id);
+    }
+    let previous = -1, codeSize = 0;
+    for (const pass of c.passes) {
+      if (!record(pass) || typeof pass.id !== 'string' || PASS_ORDER.indexOf(pass.id) <= previous
+        || !Array.isArray(pass.channels) || pass.channels.length !== 4
+        || !Array.isArray(pass.dimensions) || pass.dimensions.length !== 4 || !pass.dimensions.every(v => v === '2d'))
+        return context.fail('HYA 着色器通道顺序或维度无效');
+      previous = PASS_ORDER.indexOf(pass.id); stages.add(pass.id);
+      if (typeof pass.wgsl !== 'string' || !pass.wgsl.trim() || pass.wgsl.length > 1048576 || (codeSize += pass.wgsl.length) > 2097152)
+        return context.fail('HYA 着色器代码无效或过大');
+    }
+    if (!stages.has('image')) return context.fail('HYA 着色器缺少 Image 输出');
+    for (const pass of c.passes) for (const input of pass.channels) {
+      if (!record(input) || !(input.kind === 'none'
+        || input.kind === 'texture' && validId(input.texture) && textures.has(input.texture)
+        || input.kind === 'buffer' && validId(input.pass) && input.pass !== 'image' && stages.has(input.pass)))
+        return context.fail('HYA 着色器引用了无效的纹理或 Buffer');
+    }
     if (!Array.isArray(c.parameters) || c.parameters.length > 8 || !Array.isArray(c.presets) || c.presets.length > 20)
       return context.fail('HYA 着色器参数无效');
     const slots = new Map<number, Record<string, unknown>>();
@@ -73,5 +126,9 @@ export function puzzleShader(document: ParsedAnimation): PuzzleShader | undefine
     || shader.size[0] !== width || shader.size[1] !== height
     || shader.position && (shader.position[0] !== width / 2 || shader.position[1] !== height / 2))
     throw new Error('拼图只支持铺满画布的独立 HYA 着色器');
+  for (const texture of shader.textures) {
+    if (!document.resources.some(r => r.type === 'image' && r.id === texture.resources[0]))
+      throw new Error('HYA 着色器缺少内嵌图片：' + texture.resources[0]);
+  }
   return shader;
 }

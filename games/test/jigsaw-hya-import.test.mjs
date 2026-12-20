@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { readFileSync, existsSync } from 'node:fs';
-import { shaderFixture } from './fixtures/jigsaw/shader-hya.mjs';
+import { feedbackShaderFixture, shaderFixture } from './fixtures/jigsaw/shader-hya.mjs';
 import { AnimationExtensionRegistry, encodeAnimationBinary, parseAnimation, HYA_IMAGE_EFFECTS_EXTENSION_ID as ID } from '@haiyue/animation-spec';
 registerHooks({ resolve(specifier, context, next) { return next(/^\.{1,2}\//.test(specifier) && !/\.[a-z0-9]+$/i.test(specifier) ? `${specifier}.ts` : specifier, context); } });
-const { planHyaRendering, hasStaticHyaContent, HYA_INTERMEDIATE_BYTE_LIMIT, HYA_BLUR_SAMPLE_LIMIT } = await import('../jigsaw-puzzle/media/hyaAdmission.ts');
+const { planHyaRendering, shaderPlaybackLimit, hasStaticHyaContent, HYA_INTERMEDIATE_BYTE_LIMIT, HYA_BLUR_SAMPLE_LIMIT } = await import('../jigsaw-puzzle/media/hyaAdmission.ts');
 const { HyaImportClient } = await import('../jigsaw-puzzle/media/HyaImportClient.ts');
 const { HyaWallpaper } = await import('../jigsaw-puzzle/media/HyaWallpaper.ts');
 const { runHyaImportTask, hyaImportTransfers } = await import('../jigsaw-puzzle/media/hyaImportTask.ts');
@@ -90,6 +90,57 @@ test('ShaderLab Image survives worker import, save restore and puzzle export wit
   assert.equal(reopened.ok, true, reopened.error);
   assert.deepEqual(reopened.result.saved.animation, animation);
   assert.deepEqual(reopened.result.document.resources, document.resources);
+});
+test('continuous ShaderLab graph retains the original bytes through import, restore and progress export', () => {
+  const bytes = feedbackShaderFixture(), original = bytes.slice(0);
+  const imported = runHyaImportTask(request('import', { bytes }));
+  assert.equal(imported.ok, true, imported.error);
+  const { document, animation } = imported.result;
+  assert.equal(document.continuousShader, true);
+  assert.deepEqual(bytes, original);
+  assert.equal(document.backingBuffer, bytes);
+  assert.deepEqual(Buffer.from(animation.dataUrl.split(',')[1], 'base64'), Buffer.from(original));
+  // Two canvas allocations, four half-float buffers, one extra feedback surface.
+  assert.equal(planHyaRendering(document).intermediateBytes, 640 * 320 * (8 + 5 * 8));
+  const restored = runHyaImportTask(request('restore', { animation }));
+  assert.equal(restored.result.document.continuousShader, true);
+  const exported = runHyaImportTask(request('export', { saved: { ...saved(), animation } }));
+  const reopened = runHyaImportTask(request('import', { bytes: exported.result.bytes }));
+  assert.equal(reopened.ok, true, reopened.error);
+  assert.equal(reopened.result.document.continuousShader, true);
+  assert.deepEqual(reopened.result.document.nodes, document.nodes);
+  assert.deepEqual(reopened.result.saved.animation, animation);
+  const loop = decodePuzzleHya(new Uint8Array(feedbackShaderFixture(undefined, 0)));
+  assert.equal(loop.document.continuousShader, undefined);
+});
+test('multi-pass playback scales all buffers together without changing source or small shaders', () => {
+  const bytes = feedbackShaderFixture((c,d) => {
+    c.size = [2048,1024]; c.position = [1024,512]; d.canvas.width = 2048; d.canvas.height = 1024;
+  });
+  const { document } = decodePuzzleHya(new Uint8Array(bytes));
+  const shader = document.nodes[0].components[0];
+  const plan = planHyaRendering(document, shaderPlaybackLimit(shader, 4096));
+  assert.deepEqual([plan.width, plan.height], [1280,640]);
+  assert.equal(plan.intermediateBytes, 1280 * 640 * 48);
+  assert.equal(shaderPlaybackLimit(shader, 1024), 1024);
+  assert.equal(shaderPlaybackLimit({ ...shader, size: [640,320] }, 4096), 4096);
+  assert.equal(shaderPlaybackLimit({ ...shader, passes: [shader.passes.at(-1)] }, 4096), 4096);
+  assert.deepEqual(shader.size, [2048,1024]);
+  assert.equal(planHyaRendering(document).width, 2048);
+});
+test('invalid ShaderLab graphs, unknown end tags and over-budget feedback are rejected', () => {
+  for (const change of [
+    c => c.passes.pop(), c => c.passes.reverse(), c => c.passes[0].id = 'bad',
+    c => c.passes[0].channels[2].pass = 'image', c => c.textures[0].resources[0] = 'missing',
+    c => c.passes[0].channels[0].texture = 'missing', c => c.textures[1].id = 'red',
+    c => c.passes[0].dimensions[0] = 'cube', (c,d) => d.resources[1].uri = 'https://example.invalid/image.png',
+  ]) assert.equal(runHyaImportTask(request('import', { bytes: feedbackShaderFixture(change) })).ok, false, String(change));
+  assert.equal(runHyaImportTask(request('import', { bytes: feedbackShaderFixture(undefined, 4) })).ok, false);
+  const large = feedbackShaderFixture((c, d) => {
+    c.size = [2048, 2048]; c.position = [1024, 1024]; d.canvas.width = d.canvas.height = 2048;
+    for (const pass of c.passes.slice(0, 4)) pass.channels[3] = { kind: 'buffer', pass: pass.id };
+  });
+  assert.match(runHyaImportTask(request('import', { bytes: large })).error, /渲染预算/);
 });
 test('ShaderLab admission rejects invalid ABI, bindings, placement, parameters and unrelated binaries', () => {
   for (const change of [

@@ -3,7 +3,7 @@ import { RttEngine } from '@haiyue/engine/rtt';
 import { Particle2DRenderSystem, Particle2DSystem } from '@haiyue/engine/systems';
 import type { ParsedAnimation } from '@haiyue/animation-spec';
 import { Animation2DComponent, Animation2DRenderSystem, Animation2DSystem, Animation2DExtensionRegistry, AnimationAudioResources, HyaImageEffectsSystem } from '@haiyue/extensions/animation';
-import { planHyaRendering } from './hyaAdmission';
+import { HYA_INTERMEDIATE_BYTE_LIMIT, planHyaRendering, shaderPlaybackLimit } from './hyaAdmission';
 import { puzzleShader, SHADER_EFFECT } from './hyaShader';
 import { PuzzleShaderPass } from './PuzzleShaderPass';
 
@@ -17,6 +17,8 @@ export class HyaWallpaper {
   private readonly audio = new AnimationAudioResources();
   private readonly effects: HyaImageEffectsSystem[] = [];
   private readonly shader?: PuzzleShaderPass;
+  private readonly continuous: boolean;
+  private readonly frameInterval: number;
   private playing = false;
   private elapsed = 0;
   private pending = 0;
@@ -28,15 +30,18 @@ export class HyaWallpaper {
   get revision(): number { return this.frames; }
   private constructor(engine: HaiyueEngine, document: ParsedAnimation) {
     const shader = puzzleShader(document);
-    const { width, height, staticContent } = planHyaRendering(document, engine.device.limits.maxTextureDimension2D);
+    this.continuous = !!shader && 'continuousShader' in document && document.continuousShader === true;
+    const limit = engine.device.limits.maxTextureDimension2D;
+    this.frameInterval = 1000 / (shader ? Math.min(60, document.frameRate ?? 30) : 30);
+    const { width, height, staticContent, intermediateBytes } = planHyaRendering(document, shader ? shaderPlaybackLimit(shader, limit) : limit);
     // Native 2D and imported effects operate on encoded color. Encode exactly once at presentation.
     this.target = new RttEngine(engine, width, height, { r: 0, g: 0, b: 0, a: 1 }, 'Jigsaw HYA', undefined, 'rgba8unorm');
     const camera = new Entity('HYA wallpaper camera').addComponent(new Camera2D({ width, height, designWidth: document.canvas.width, designHeight: document.canvas.height, viewportMode: 'fit' }));
     this.scene = new Scene(this.target, { camera: { type: '2d', entity: camera }, render3D: false, render2D: false, gui: false, pipelineLabel: 'Jigsaw HYA render' });
     const extensions = new Animation2DExtensionRegistry(); HyaImageEffectsSystem.register(extensions);
     if (shader) {
-      const pass = this.shader = new PuzzleShaderPass(engine.device, this.texture, shader);
-      extensions.register({ id: SHADER_EFFECT, create: () => ({ apply: time => pass.apply(time) }) });
+      const pass = this.shader = new PuzzleShaderPass(engine.device, this.texture, shader, document.resources, HYA_INTERMEDIATE_BYTE_LIMIT - intermediateBytes);
+      extensions.register({ id: SHADER_EFFECT, create: () => ({ apply: time => pass.apply(this.continuous ? this.elapsed / 1000 : time) }) });
     }
     this.animation = new Animation2DComponent(document, { autoplay: false, loop: true, runtimeExtensions: extensions });
     this.scene.addSystem(new Animation2DSystem({ priority: -10, audioResources: this.audio, ...(engine.assetManager ? { assetManager: engine.assetManager } : {}) }), false);
@@ -86,10 +91,10 @@ export class HyaWallpaper {
     if (this.disposed || !playing) { this.pending = this.cadence = 0; return; }
     const elapsed = Number.isFinite(delta) ? Math.max(0, now - this.lastWall) : 0; this.lastWall = now;
     this.pending += elapsed; this.cadence += elapsed;
-    // Keep the scheduling remainder: 60 Hz jitter must not turn two frames into a three-frame wait.
-    const interval = 1000 / 30;
-    if (this.cadence < interval) return;
-    this.cadence %= interval;
+    // Allow a little RAF jitter without missing a whole refresh. Carry the difference forward.
+    const interval = this.frameInterval;
+    if (this.cadence + 1 < interval) return;
+    this.cadence -= Math.floor((this.cadence + 1) / interval) * interval;
     this.animation.play(); this.elapsed += this.pending; this.scene.update(this.elapsed, this.pending); this.pending = 0; this.frames++;
   }
   setPlaying(playing: boolean): void {
@@ -118,6 +123,6 @@ export class HyaWallpaper {
       const context = poster.getContext('2d')!; context.imageSmoothingQuality = 'high'; context.drawImage(canvas, 0, 0, poster.width, poster.height); return poster;
     } finally { buffer.destroy(); }
   }
-  snapshot() { return { disposed: this.disposed, frames: this.frames, width: this.texture.width, height: this.texture.height, time: this.animation.currentTime, ...this.animation.runtimeStats, effects: this.effects.map(effect => effect.stats), audio: this.audio.stats }; }
+  snapshot() { return { disposed: this.disposed, frames: this.frames, width: this.texture.width, height: this.texture.height, time: this.continuous ? this.elapsed / 1000 : this.animation.currentTime, continuous: this.continuous, ...this.animation.runtimeStats, effects: this.effects.map(effect => effect.stats), audio: this.audio.stats }; }
   destroy(): void { if (this.disposed) return; this.disposed = true; this.scene.destroy(); this.shader?.destroy(); this.audio.dispose(); this.target.destroy(); }
 }
