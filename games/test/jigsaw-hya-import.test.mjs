@@ -93,6 +93,19 @@ test('ShaderLab Image survives worker import, save restore and puzzle export wit
   assert.deepEqual(reopened.result.saved.animation, animation);
   assert.deepEqual(reopened.result.document.resources, document.resources);
 });
+test('the built-in Jovian sphere imports and restores as a continuous 2:1 ShaderLab texture', () => {
+  const source = readFileSync(new URL('../jigsaw-puzzle/assets/jovian-storm.hya', import.meta.url));
+  const imported = runHyaImportTask(request('import', { bytes: Uint8Array.from(source).buffer }));
+  assert.equal(imported.ok, true, imported.error);
+  assert.equal(imported.result.kind, 'animation');
+  const restored = runHyaImportTask(request('restore', { animation: imported.result.animation }));
+  assert.equal(restored.ok, true, restored.error);
+  for (const { result: { document } } of [imported, restored]) {
+    assert.equal(document.continuousShader, true);
+    assert.equal(document.canvas.width, document.canvas.height * 2);
+    assert.ok(planHyaRendering(document).intermediateBytes <= HYA_INTERMEDIATE_BYTE_LIMIT);
+  }
+});
 test('continuous ShaderLab graph retains the original bytes through import, restore and progress export', () => {
   const bytes = feedbackShaderFixture(), original = bytes.slice(0);
   const imported = runHyaImportTask(request('import', { bytes }));

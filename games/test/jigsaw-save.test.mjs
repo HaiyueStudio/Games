@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { MemorySaveBackend } from '@haiyue/engine/save';
 import { SingleSlotGameSave } from '../save/SingleSlotGameSave.ts';
-import { isJigsawPreferences } from '../jigsaw-puzzle/save/preferences.ts';
 
 registerHooks({ resolve(specifier, context, next) {
   return next(/^\.{1,2}\//.test(specifier) && !/\.[a-z0-9]+$/i.test(specifier) ? `${specifier}.ts` : specifier, context);
 } });
+const { isJigsawPreferences } = await import('../jigsaw-puzzle/save/preferences.ts');
 const { createPuzzle, snapGroup, rotateGroup } = await import('../jigsaw-puzzle/rules/model.ts');
 const { captureJigsawSave, isJigsawSaveData, restoreJigsawPuzzle } = await import('../jigsaw-puzzle/save/saveState.ts');
 const image = { width: 900, height: 600, dataUrl: 'data:image/png;base64,aGVsbG8=' };
@@ -162,7 +162,7 @@ test('Engine preferences restore language and skin independently of the saved pu
   const original = { rows: 4, cols: 5, allowRotation: false };
   await new SingleSlotGameSave(options).saveNow(original);
   assert.deepEqual(await new SingleSlotGameSave(options).load(), original);
-  const next = { ...original, language: 'ja-JP', skin: 'crystal' };
+  const next = { ...original, language: 'ja-JP', skin: 'cosmos' };
   await new SingleSlotGameSave(options).saveNow(next);
   assert.deepEqual(await new SingleSlotGameSave(options).load(), next);
 });

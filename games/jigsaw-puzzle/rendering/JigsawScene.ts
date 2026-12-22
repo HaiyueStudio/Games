@@ -84,11 +84,11 @@ export class JigsawScene {
     const integration = new RenderIntegration(engine, { label: 'Jigsaw.render' });
     this.world.addRuntimeIntegration(integration); integration.registerAll(this.world, () => ({ pass: 'shared' }));
   }
-  setAppearance(texture: HTMLCanvasElement | GPUTexture, crystal: boolean): void {
+  setAppearance(texture: HTMLCanvasElement | GPUTexture, coolDesk: boolean): void {
     this.deskTexture = texture; this.tableMaterial.texture = texture;
     if (this.sphere) return;
     this.boardMaterial.color = this.puzzle.cutStyle === 'glass' ? [1, 1, 1, 1]
-      : crystal ? [.75, .9, 1, this.animatedGuide ? .112 : .8] : [1, 1, 1, this.animatedGuide ? .14 : 1];
+      : coolDesk ? [.75, .9, 1, this.animatedGuide ? .112 : .8] : [1, 1, 1, this.animatedGuide ? .14 : 1];
   }
   private mesh(name: string, width: number, height: number, texture: HTMLCanvasElement | GPUTexture, uv?: readonly number[]) {
     const transform = new CartesianTransform3D(), material = new BasicMaterial({ texture, blending: 'normal', depthWrite: false, cullMode: 'none' });

@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 registerHooks({ resolve(specifier, context, next) { return next(/^\.{1,2}\//.test(specifier) && !/\.[a-z0-9]+$/i.test(specifier) ? `${specifier}.ts` : specifier, context); } });
+const { isJigsawPreferences } = await import('../jigsaw-puzzle/save/preferences.ts');
 const { arrangeGroups, areNeighbors, createPuzzle, isGroupPlaced, isPuzzleComplete, placedPieces, pieceBounds, pieceCenter, groupCenter, puzzleBounds, rotateGroup, snapGroup, rotate } = await import('../jigsaw-puzzle/rules/model.ts');
 import { pieceOutline } from '../jigsaw-puzzle/rules/outline.ts';
-import { isJigsawPreferences } from '../jigsaw-puzzle/save/preferences.ts';
 import { LANGUAGES, messages, text } from '../jigsaw-puzzle/ui/i18n.ts';
 
 const puzzle = (rotation = true) => createPuzzle(3, 4, 1.5, rotation, 1042);
@@ -207,9 +207,37 @@ test('saved preferences validate limits and required fields before restoring con
 test('UI preferences accept old saves and validate all supported languages and skins', () => {
   const base = { rows: 4, cols: 5, allowRotation: false };
   assert.ok(isJigsawPreferences(base));
-  for (const language of LANGUAGES) for (const skin of ['wood', 'crystal']) assert.ok(isJigsawPreferences({ ...base, language, skin }));
+  for (const language of LANGUAGES) for (const skin of ['wood', 'crystal', 'cosmos']) assert.ok(isJigsawPreferences({ ...base, language, skin }));
   for (const language of [null, 1, 'fr', {}, []]) assert.equal(isJigsawPreferences({ ...base, language }), false);
   for (const skin of [null, 1, 'missing', {}, []]) assert.equal(isJigsawPreferences({ ...base, skin }), false);
+});
+
+test('animated skins reuse both targets and repaint once when switched while paused', async t => {
+  const { SkinLight } = await import('../jigsaw-puzzle/rendering/SkinLight.ts');
+  const { createAuditGpuDevice, getAuditGpuDeviceState } = await import('../../../Engine/scripts/benchmark/real-renderer-audit-device.mjs');
+  const device = createAuditGpuDevice(), audit = getAuditGpuDeviceState(device);
+  const reduced = { matches: false }, previous = globalThis.matchMedia;
+  globalThis.matchMedia = () => reduced;
+  t.after(() => { if (previous) globalThis.matchMedia = previous; else delete globalThis.matchMedia; });
+  const light = new SkinLight(device, 'cosmos');
+  t.after(() => light.destroy());
+  const frame = playing => light.update(40, playing, 1280, 720);
+  assert.equal(frame(false), true);
+  assert.equal(frame(false), false);
+  for (const skin of ['crystal', 'cosmos', 'crystal', 'cosmos']) {
+    light.select(skin);
+    assert.equal(frame(false), true);
+    light.select(skin);
+    assert.equal(frame(false), false);
+  }
+  assert.equal(audit.getCallCount('device.createTexture'), 2);
+  assert.equal(audit.getCallCount('device.createBuffer'), 1);
+  assert.equal(audit.getCallCount('device.createShaderModule'), 2);
+  assert.equal(frame(true), true);
+  reduced.matches = true;
+  assert.equal(frame(true), false);
+  assert.equal(light.update(40, true, 390, 844), true);
+  assert.equal(light.update(40, true, 390, 844), false);
 });
 
 test('every language covers the complete menu and settings vocabulary', () => {

@@ -1,22 +1,6 @@
-/** Linear-light output to two sRGB targets. The UI and desk share the same noise and light source. */
-export const CRYSTAL_SHADER = `
-struct Light { pointer:vec2f, time:f32, aspect:f32 }
-@group(0) @binding(0) var<uniform> light:Light;
-struct Quad { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
-@vertex fn fullscreen(@builtin(vertex_index) i:u32) -> Quad {
-  let uv=vec2f(f32((i<<1u)&2u),f32(i&2u));
-  return Quad(vec4f(uv*vec2f(2,-2)+vec2f(-1,1),0,1),uv);
-}
-fn linear(c:vec3f)->vec3f { return pow(clamp(c,vec3f(0),vec3f(1)),vec3f(2.2)); }
-fn hash(p:vec2f)->f32 {
-  var q=fract(vec3f(p.xyx)*vec3f(.1031,.1030,.0973));
-  q+=dot(q,q.yzx+33.33);
-  return fract((q.x+q.y)*q.z);
-}
-fn noise(p:vec2f)->f32 {
-  let i=floor(p); let f=fract(p); let a=f*f*(3.-2.*f);
-  return mix(mix(hash(i),hash(i+vec2f(1,0)),a.x),mix(hash(i+vec2f(0,1)),hash(i+1.),a.x),a.y);
-}
+import { SKIN_SHADER } from './skinShader';
+
+export const CRYSTAL_SHADER = SKIN_SHADER + `
 fn field(p:vec2f,t:f32)->f32 {
   let q=mat2x2f(1.68,1.28,-1.28,1.68)*p;
   return .62*noise(p+vec2f(t,.18*t))+.27*noise(q-vec2f(.34*t,.75*t))+.11*noise(q*2.25+t*.55);
