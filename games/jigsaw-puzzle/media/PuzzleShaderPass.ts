@@ -1,5 +1,7 @@
 import type { ParsedAnimation } from '@haiyue/animation-spec';
-import { boundTextures, feedbackBuffers, type PuzzleShader, type ShaderStage } from './hyaShader';
+import { JigsawInput } from './JigsawInput';
+import { MAP_SIZE, INPUT_HEIGHT } from './jigsawMap';
+import { boundTextures, feedbackBuffers, usesJigsawInput, type PuzzleShader, type ShaderStage } from './hyaShader';
 
 interface Stage {
   pipeline: GPURenderPipeline;
@@ -22,6 +24,7 @@ export class PuzzleShaderPass {
   private destroyed = false;
   private lastTime = -1;
   private lastCycle = 0;
+  input?: JigsawInput;
   private pressed = false;
   private pointerDirty = false;
   private frame = 0;
@@ -74,6 +77,12 @@ export class PuzzleShaderPass {
     if (this.destroyed) return;
     const black = this.texture(1, 1, 'rgba8unorm', 'empty channel'), fallback = black.createView();
     device.queue.writeTexture({ texture: black }, new Uint8Array([0, 0, 0, 255]), {}, [1, 1]);
+    let jigsaw: GPUTextureView | undefined;
+    if (shader.passes.some(usesJigsawInput)) {
+      const texture = this.texture(MAP_SIZE, INPUT_HEIGHT, 'rgba8unorm', 'jigsaw-input-v1');
+      this.input = new JigsawInput(device, texture);
+      jigsaw = texture.createView();
+    }
     const layouts = [
       device.createBindGroupLayout({ entries: [{ binding: 0, visibility, buffer: { minBindingSize: 272 } }] }),
       device.createBindGroupLayout({ entries: [] }),
@@ -102,6 +111,11 @@ export class PuzzleShaderPass {
       const frame = device.createBindGroup({ layout: layouts[0], entries: [{ binding: 0, resource: { buffer: uniform } }] });
       const times: Stage['times'] = [];
       const channels = stage.channels.map((input, i) => {
+        if (i === 3 && jigsaw && usesJigsawInput(stage)) {
+          data.set([MAP_SIZE, INPUT_HEIGHT, 1], 16 + i * 4);
+          times.push({ offset: 32 + i, previous: false });
+          return [jigsaw];
+        }
         if (input.kind === 'none') return [fallback];
         if (input.kind === 'texture') {
           const image = images.get(input.texture)!;
@@ -146,6 +160,18 @@ export class PuzzleShaderPass {
     this.pressed = down;
   }
 
+  resetInput(): void {
+    this.pressed = this.pointerDirty = false;
+    this.clock.fill(0, 8, 12);
+    this.input?.clearInput();
+  }
+
+  restartPuzzle(): void {
+    if (!this.input) return;
+    this.resetInput();
+    this.lastTime = -1;
+  }
+
   private releasePointer(): void {
     this.clock[10] = -Math.abs(this.clock[10]!);
     this.clock[11] = -Math.abs(this.clock[11]!);
@@ -161,6 +187,7 @@ export class PuzzleShaderPass {
     const now = new Date();
     this.clock.set([now.getFullYear(), now.getMonth() + 1, now.getDate(),
       now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds() + now.getMilliseconds() / 1000], 12);
+    this.input?.flush();
     const encoder = this.device.createCommandEncoder(), parity = this.frame % 2;
     const begin = (view: GPUTextureView) => encoder.beginRenderPass({ colorAttachments: [
       { view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] });

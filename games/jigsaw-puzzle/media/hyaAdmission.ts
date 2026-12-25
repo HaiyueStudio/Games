@@ -1,5 +1,6 @@
 import { HYA_IMAGE_EFFECTS_EXTENSION_ID, parseHyaImageEffects, type ParsedAnimation } from '@haiyue/animation-spec';
-import { feedbackBuffers, puzzleShader, type PuzzleShader } from './hyaShader';
+import { feedbackBuffers, puzzleShader, usesJigsawInput, type PuzzleShader } from './hyaShader';
+import { INPUT_HEIGHT, MAP_SIZE } from './jigsawMap';
 
 /** The puzzle host reserves separate color storage for its atlas. These bounds cover the native canvas. */
 export const HYA_INTERMEDIATE_BYTE_LIMIT = 256 * 1024 * 1024;
@@ -34,6 +35,7 @@ export function planHyaRendering(document: ParsedAnimation, maxDimension = 4096)
   let intermediateBytes = frameBytes * 2, blurSamples = 0; // color plus lazily prepared depth
   const shader = puzzleShader(document);
   if (shader) intermediateBytes += (shader.passes.length - 1 + feedbackBuffers(shader).size) * width * height * 8; // rgba16float
+  if (shader?.passes.some(usesJigsawInput)) intermediateBytes += MAP_SIZE * INPUT_HEIGHT * 4;
   const extension = document.extensions[HYA_IMAGE_EFFECTS_EXTENSION_ID];
   if (extension) {
     const effects = parseHyaImageEffects(extension);

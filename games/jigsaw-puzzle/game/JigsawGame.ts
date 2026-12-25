@@ -7,7 +7,7 @@ import { guardQueuedPointerCapture } from '../../shared/input/pointerCapture';
 import { SingleSlotGameSave } from '../../save/SingleSlotGameSave';
 import { isJigsawPreferences, type JigsawPreferences } from '../save/preferences';
 import { captureJigsawSave, restoreJigsawPuzzle, type JigsawSaveData, type JigsawSavedImage } from '../save/saveState';
-import { arrangeGroups, createPuzzle, isGroupPlaced, isPuzzleComplete, placedPieces, pieceCenter, puzzleBounds, rotateGroup, snapGroup, type Group, type Point } from '../rules/model';
+import { arrangeGroups, createPuzzle, isGroupPlaced, isPuzzleComplete, placedPieces, puzzleProgress, pieceCenter, puzzleBounds, rotateGroup, snapGroup, type Group, type Point } from '../rules/model';
 import { defaultSphere, placeSpherePiece, RADIUS, targetPosition, tray, trayPosition } from '../rules/sphere';
 import { JigsawScene, project, unproject, type DeskView } from '../rendering/JigsawScene';
 import { createPieceTextures, loadImage } from '../rendering/images';
@@ -24,6 +24,7 @@ import { PuzzleVideo, readVideo } from '../media/video';
 import { HyaImportClient } from '../media/HyaImportClient';
 import { MAX_HYA_IMPORT_BYTES } from '../media/hyaImportProtocol';
 import type { ParsedAnimation } from '@haiyue/animation-spec';
+import { previewPoint } from '../media/JigsawInput';
 import { HyaWallpaper } from '../media/HyaWallpaper';
 import { JigsawSave, type JigsawSaveStatus } from '../save/JigsawSave';
 import { GlassFusion } from '../rendering/GlassFusion';
@@ -66,6 +67,7 @@ export class JigsawGame {
   private hya: HyaWallpaper | undefined;
   private atlas: WallpaperAtlas | undefined;
   private motion = true;
+  private interactionPointer: number | null = null;
   private pointer: Point = { x: .5, y: .5 };
   private selected: Group | null = null;
   private view: DeskView = { x: 0, y: 0, width: 1, height: 1, center: { x: 0, y: 0 }, scale: 1 };
@@ -77,6 +79,10 @@ export class JigsawGame {
   private drag: { id: number; group: Group | null; offset: Point; last: Point; moves: number; spin?: { yaw:number; pitch:number }; before: Point & { angle?: number; order?: number } } | null = null;
   constructor(private readonly canvas: HTMLCanvasElement, private readonly upload: HTMLInputElement) {
     this.restorePointerCapture = guardQueuedPointerCapture(canvas);
+    // Claim only game keys in the active preview before GUI focus handles Space/Enter.
+    const capture = { capture: true, signal: this.lifetime.signal };
+    window.addEventListener('keydown', e => this.gameKey(e, true), capture);
+    window.addEventListener('keyup', e => this.gameKey(e, false), capture);
     this.engine = new GameEngine({ canvas, msaaSamples: 4, clearColor: { r: .84, g: .76, b: .63, a: 1 }, devicePixelRatio: () => Math.min(devicePixelRatio || 1, 2) });
     this.observer = new ResizeObserver(() => this.resize());
   }
@@ -101,6 +107,8 @@ export class JigsawGame {
         if (phase !== this.fusion.phase) { this.refresh(); if (this.fusion.phase === 'whole') this.saveProgress(); }
       }
       this.video?.setPlaying(playing);
+      if (playing) this.hya?.input?.sync(this.selected?.id ?? -1, this.drag?.group?.id ?? -1,
+        this.view.width < this.view.height, this.scene?.sphere?.drag?.point, this.hud.preview.visible);
       this.hya?.update(e.detail.delta, playing);
       const relit = this.skin !== 'wood' && this.lighting!.update(e.detail.delta, playing, this.engine.displayWidth, this.engine.displayHeight);
       this.atlas?.update(e.detail.delta, this.wallpaper, this.pointer, playing, this.video?.element, relit && samplesDesk, this.view, this.fusion.progress, this.hya?.texture, this.hya?.revision);
@@ -143,7 +151,10 @@ export class JigsawGame {
   }
   private createHud(): void {
     this.hud = new JigsawHud(this.engine, this.hudWorld, { art: this.art, language: this.language, skin: this.skin,
-      action: action => this.action(action), uiClick: () => this.audio.emit('ui-click'), panelOpened: () => this.cancelDrag(),
+      action: action => this.action(action), uiClick: () => this.audio.emit('ui-click'), panelOpened: () => {
+        if (this.hud.preview.visible) this.hya?.input?.event('leave');
+        this.cancelDrag();
+      },
       preferencesChanged: (language, skin) => this.setAppearance(language, skin) });
     this.hud.setSaveStatus(this.saveStatus);
     const integration = new RenderIntegration(this.engine, { label: 'Jigsaw.GUI' });
@@ -194,6 +205,8 @@ export class JigsawGame {
       if (dynamic) {
         nextAtlas = new WallpaperAtlas(this.engine, puzzle, textures, image, this.woodDesk, nextHya?.texture);
         await nextAtlas.init();
+        if (this.disposed || generation !== this.generation) return;
+        nextHya?.attachPuzzle(puzzle);
         if (this.skin !== 'wood') nextAtlas.setAnimatedDesk(this.lighting!.desk);
         nextAtlas.update(0, wallpaper, this.pointer, false, nextVideo?.element, true, this.view, fused ? 1 : 0, nextHya?.texture, nextHya?.revision);
       }
@@ -247,6 +260,7 @@ export class JigsawGame {
   private bindPreview(): void {
     // Keep native HYA detail unless the puzzle adds an effect in the atlas.
     const preview = this.hud.preview;
+    this.hud.setInteractive(!!this.hya?.input);
     if (this.atlas && this.scene && (!this.hya || isDynamic(this.wallpaper))) {
       const [u0, v0, u1, v1] = this.atlas.uv(this.scene.puzzle.pieces.length);
       preview.setSource(this.atlas.texture);
@@ -313,7 +327,7 @@ export class JigsawGame {
     if (this.busy || gameSession.paused) return;
     this.audio.emit('ui-click');
     if (action === 'upload') { this.upload.click(); return; }
-    if (action === 'motion') { this.motion = !this.motion; this.hud.setMotion(this.motion); this.video?.setPlaying(this.motion && !document.hidden); return; }
+    if (action === 'motion') { this.cancelInteraction(); this.motion = !this.motion; this.hud.setMotion(this.motion); this.video?.setPlaying(this.motion && !document.hidden); return; }
     if (action === 'export') { void this.exportHya(); return; }
     if (action === 'effects') {
       const wallpaper = this.hud.wallpaper();
@@ -334,24 +348,28 @@ export class JigsawGame {
       this.cancelDrag();
       // Host transforms can change the displayed aspect without a ResizeObserver event.
       this.resize(true);
-      this.hud.setPreviewVisible(!this.hud.preview.visible); return;
+      this.hud.setPreviewVisible(!this.hud.preview.visible);
+      this.hya?.input?.event(this.hud.preview.visible ? 'enter' : 'leave');
+      return;
     }
     if (action === 'fit') { this.cancelDrag(); this.fit(); return; }
     if (action === 'minus' || action === 'plus') { this.zoom(action === 'plus' ? 1.25 : .8); return; }
     if (!this.scene) return;
     const puzzle = this.scene.puzzle;
     if (action === 'scatter') {
-      this.cancelDrag(); arrangeGroups(puzzle, this.view.width / this.view.height);
+      this.cancelDrag(); this.hya?.input?.event('arrange'); arrangeGroups(puzzle, this.view.width / this.view.height);
       this.fit(); this.saveProgress(); return;
     }
     if (puzzle.sphere) {
       if (!this.drag) {
+        this.hya?.input?.event('orbit', -1, action === 'left' ? -1 : 1);
         puzzle.sphere.yaw = (puzzle.sphere.yaw + (action === 'left' ? -1 : 1)*Math.PI/6) % (2*Math.PI);
         this.saveProgress();
       }
       return;
     }
     if (this.selected && rotateGroup(puzzle, this.selected, action === 'left' ? -1 : 1)) {
+      this.hya?.input?.event('rotate', this.selected.id, this.selected.angle);
       if (this.drag?.group) {
         const p = unproject(this.drag.last, this.view); this.drag.offset = { x: p.x - this.selected.x, y: p.y - this.selected.y };
       } else this.snap();
@@ -362,8 +380,10 @@ export class JigsawGame {
   private snap(): void {
     if (!this.selected || !this.scene) return;
     const puzzle = this.scene.puzzle;
-    const wasPlaced = isGroupPlaced(this.selected);
+    const wasPlaced = isGroupPlaced(this.selected), wasComplete = isPuzzleComplete(puzzle);
     const merged = snapGroup(puzzle, this.selected, Math.min(Math.min(puzzle.cellWidth, puzzle.cellHeight) * .28, Math.max(10, 14 / this.view.scale)));
+    if (merged > 0 || (!wasPlaced && isGroupPlaced(this.selected))) this.hya?.input?.event('snap', this.selected.id, merged);
+    if (!wasComplete && isPuzzleComplete(puzzle)) this.hya?.input?.event('complete', this.selected.id);
     if (merged > 0 || (puzzle.cutStyle === 'glass' && !wasPlaced && isGroupPlaced(this.selected))) {
       this.audio.emit('snap');
       if (isPuzzleComplete(puzzle)) { this.audio.emit('complete'); this.hud.showNotice(text(this.language, 'complete')); }
@@ -388,8 +408,7 @@ export class JigsawGame {
   private refresh(): void {
     if (!this.scene) return;
     const p = this.scene.puzzle;
-    this.hud.setProgress(p.pieces.length, p.cutStyle !== 'classic' ? placedPieces(p) / p.pieces.length
-      : p.pieces.length === 1 ? 1 : (p.pieces.length - p.groups.length) / (p.pieces.length - 1));
+    this.hud.setProgress(p.pieces.length, puzzleProgress(p));
   }
   private point(e: MouseEvent): Point {
     const r = this.canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) * this.engine.displayWidth / r.width, y: (e.clientY - r.top) * this.engine.displayHeight / r.height };
@@ -399,7 +418,40 @@ export class JigsawGame {
     const { x, y, width, height } = this.view;
     if (point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height)
       this.pointer = { x: (point.x - x) / width, y: (point.y - y) / height };
-    this.hya?.setPointer(this.pointer, down);
+    if (!this.hya?.input) this.hya?.setPointer(this.pointer, down);
+  }
+  // Interactive sources own only the fitted preview. Dragging a tile never fires a game shot.
+  private interact(e: PointerEvent, phase: 'press' | 'move' | 'release'): boolean {
+    const hya = this.hya;
+    if (!hya?.input || !this.hud.preview.visible) return false;
+    if (this.busy || !this.motion || gameSession.paused || document.hidden ||
+        (this.interactionPointer !== null && e.pointerId !== this.interactionPointer)) return true;
+    const uv = previewPoint(this.point(e), this.hud.preview.rect, hya.texture.width / hya.texture.height);
+    if (phase === 'press' && uv && this.interactionPointer === null) {
+      this.interactionPointer = e.pointerId; this.canvas.setPointerCapture(e.pointerId);
+    }
+    const release = phase === 'release' && this.interactionPointer === e.pointerId;
+    if (release) this.interactionPointer = null;
+    const down = this.interactionPointer !== null;
+    hya.input.pointer(uv, down);
+    if (uv || release) hya.setPointer(uv ?? this.pointer, down);
+    if (release && this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
+    return true;
+  }
+  private cancelInteraction(): void {
+    const id = this.interactionPointer;
+    this.interactionPointer = null;
+    if (id !== null && this.canvas.hasPointerCapture(id)) this.canvas.releasePointerCapture(id);
+    this.hya?.resetInput();
+  }
+  private gameKey(e: KeyboardEvent, down: boolean): void {
+    const input = this.hya?.input;
+    if (!input || !this.hud.preview.visible || this.busy || gameSession.paused) return;
+    if (down && (e.ctrlKey || e.altKey || e.metaKey || document.hidden)) return;
+    const exit = e.code === 'Escape' || e.code === 'KeyV';
+    if (!exit && !input.key(e.code, down && this.motion)) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (exit && down && !e.repeat) this.action('preview');
   }
   private bindInput(): void {
     const options = { signal: this.lifetime.signal };
@@ -412,10 +464,11 @@ export class JigsawGame {
     this.canvas.addEventListener('pointerdown', e => {
       if (this.busy || gameSession.paused || this.drag || e.button !== 0 || !this.scene) return;
       const point = this.point(e);
-      if (this.hud.blocks(point.x, point.y)) return;
+      if (this.interact(e, 'press') || this.hud.blocks(point.x, point.y)) return;
       this.updatePointer(point, true);
       const local = unproject(point, this.view), board = this.scene.sphere, puzzle = this.scene.puzzle;
       const group = board ? board.pick(local, this.view.width < this.view.height) : this.scene.pick(local);
+      if (group) this.hya?.input?.event('pick', group.id);
       if (board && puzzle.sphere) {
         const sphere = puzzle.sphere;
         const spin = { yaw: sphere.yaw, pitch: sphere.pitch };
@@ -443,6 +496,7 @@ export class JigsawGame {
       this.canvas.setPointerCapture(e.pointerId); this.refresh();
     }, options);
     this.canvas.addEventListener('pointermove', e => {
+      if (this.interact(e, 'move')) return;
       const drag = this.drag;
       if (drag && drag.id !== e.pointerId) return;
       const point = this.point(e);
@@ -465,6 +519,7 @@ export class JigsawGame {
       drag.last = point;
     }, options);
     this.canvas.addEventListener('pointerup', e => {
+      if (this.interact(e, 'release')) return;
       if (!this.drag || this.drag.id !== e.pointerId) return;
       this.updatePointer(this.point(e), false);
       if (this.scene?.sphere && this.drag.spin) {
@@ -475,8 +530,12 @@ export class JigsawGame {
         this.scene.sphere.drag = null;
         this.drag = null;
         if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
+        if (piece) this.hya?.input?.event('drop', piece.id);
+        else if (!tap) this.hya?.input?.event('orbit');
         if (piece && placeSpherePiece(puzzle,piece,unproject(point,this.view))) {
           this.selected = null;
+          this.hya?.input?.event('snap', piece.id, 1);
+          if (isPuzzleComplete(puzzle)) this.hya?.input?.event('complete', piece.id);
           this.audio.emit('snap');
           if (isPuzzleComplete(puzzle)) { this.audio.emit('complete'); this.hud.showNotice(text(this.language,'complete')); }
           this.refresh();
@@ -486,23 +545,28 @@ export class JigsawGame {
         return;
       }
       const moved = this.drag.group;
-      if (moved) { this.snap(); this.scene!.puzzle.moves++; }
+      if (moved) { this.hya?.input?.event('drop', moved.id); this.snap(); this.scene!.puzzle.moves++; }
       this.drag = null; if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId); this.refresh();
       if (moved) this.saveProgress();
     }, options);
-    this.canvas.addEventListener('pointercancel', e => { if (this.drag?.id === e.pointerId) this.cancelDrag(); }, options);
+    const cancel = (e: PointerEvent) => { if (this.drag?.id === e.pointerId || this.interactionPointer === e.pointerId) this.cancelDrag(); };
+    this.canvas.addEventListener('pointercancel', cancel, options);
+    this.canvas.addEventListener('lostpointercapture', cancel, options);
     window.addEventListener('blur', () => this.cancelDrag(), options);
     this.canvas.addEventListener('wheel', e => { const p = this.point(e); if (!this.busy && !this.drag && !gameSession.paused && !this.hud.blocks(p.x, p.y)) { e.preventDefault(); this.zoom(Math.exp(-e.deltaY * .0015), p); } }, { ...options, passive: false });
     window.addEventListener('keydown', e => {
       if (e.repeat || this.busy || gameSession.paused) return;
       if (this.hud.panel) { if (e.code === 'Escape') { e.preventDefault(); this.hud.closePanel(); } return; }
+      if (this.hya?.input && this.hud.preview.visible) return;
       const actions: Partial<Record<string, Action>> = { KeyR: 'right', KeyQ: 'left', KeyV: 'preview', KeyF: 'fit' };
       const action = actions[e.code];
       if (action) { e.preventDefault(); this.action(action); }
     }, options);
   }
   private cancelDrag(): void {
+    this.cancelInteraction();
     const drag = this.drag; if (!drag) return;
+    if (drag.group) this.hya?.input?.event('cancel', drag.group.id);
     this.hya?.setPointer(this.pointer, false);
     if (this.scene?.sphere && drag.spin) {
       Object.assign(this.scene.puzzle.sphere!,drag.spin);

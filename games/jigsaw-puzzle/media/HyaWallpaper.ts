@@ -3,6 +3,7 @@ import { RttEngine } from '@haiyue/engine/rtt';
 import { Particle2DRenderSystem, Particle2DSystem } from '@haiyue/engine/systems';
 import type { ParsedAnimation } from '@haiyue/animation-spec';
 import { Animation2DComponent, Animation2DRenderSystem, Animation2DSystem, Animation2DExtensionRegistry, AnimationAudioResources, HyaImageEffectsSystem } from '@haiyue/extensions/animation';
+import type { Puzzle } from '../rules/model';
 import { HYA_INTERMEDIATE_BYTE_LIMIT, planHyaRendering, shaderPlaybackLimit } from './hyaAdmission';
 import { puzzleShader, SHADER_EFFECT } from './hyaShader';
 import { readPoster } from './poster';
@@ -88,6 +89,19 @@ export class HyaWallpaper {
     } catch (error) { owner.destroy(); throw error; }
     finally { clearTimeout(timer); signal.removeEventListener('abort', cancel); }
   }
+  get input() { return this.shader?.input; }
+  resetInput(): void { if (this.input) this.shader?.resetInput(); }
+  attachPuzzle(puzzle: Puzzle): void {
+    const pass = this.shader;
+    if (!pass?.input) return;
+    pass.input.attach(puzzle);
+    pass.input.sync(-1, -1, false);
+    pass.restartPuzzle();
+    this.elapsed = this.pending = this.cadence = 0;
+    this.animation.seek(0);
+    pass.apply(0);
+    this.frames++;
+  }
   setPointer(point: { x: number; y: number }, down: boolean): void { this.shader?.pointer(point, down); }
   update(delta: number, playing: boolean): void {
     const now = performance.now();
@@ -116,6 +130,6 @@ export class HyaWallpaper {
   poster(texture = this.texture, maxDimension?: number): Promise<HTMLCanvasElement> {
     return readPoster(this.target.device, texture, maxDimension);
   }
-  snapshot() { return { disposed: this.disposed, frames: this.frames, width: this.texture.width, height: this.texture.height, time: this.continuous ? this.elapsed / 1000 : this.animation.currentTime, continuous: this.continuous, ...this.animation.runtimeStats, effects: this.effects.map(effect => effect.stats), audio: this.audio.stats }; }
+  snapshot() { return { jigsawInput: !!this.input, disposed: this.disposed, frames: this.frames, width: this.texture.width, height: this.texture.height, time: this.continuous ? this.elapsed / 1000 : this.animation.currentTime, continuous: this.continuous, ...this.animation.runtimeStats, effects: this.effects.map(effect => effect.stats), audio: this.audio.stats }; }
   destroy(): void { if (this.disposed) return; this.disposed = true; this.scene.destroy(); this.shader?.destroy(); this.audio.dispose(); this.target.destroy(); }
 }

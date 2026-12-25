@@ -93,6 +93,99 @@ test('ShaderLab Image survives worker import, save restore and puzzle export wit
   assert.deepEqual(reopened.result.saved.animation, animation);
   assert.deepEqual(reopened.result.document.resources, document.resources);
 });
+const { JigsawInput, previewPoint, events } = await import('../jigsaw-puzzle/media/JigsawInput.ts');
+const { buildJigsawMap, MAP_SIZE, STATE_ROWS, MAX_PIECES, INPUT_HEIGHT } = await import('../jigsaw-puzzle/media/jigsawMap.ts');
+const { puzzleProgress, snapGroup } = await import('../jigsaw-puzzle/rules/model.ts');
+
+test('jigsaw channel is opt-in per pass, validated and charged exactly once', () => {
+  const mark = '// @haiyue-jigsaw 1\n';
+  const fixture = comment => shaderFixture(c => { c.passes[0].wgsl = comment + c.passes[0].wgsl; });
+  const size = data => planHyaRendering(decodePuzzleHya(new Uint8Array(data)).document).intermediateBytes;
+  assert.equal(size(fixture(mark)) - size(fixture('')), MAP_SIZE * INPUT_HEIGHT * 4);
+  for (const bytes of [fixture('// @haiyue-jigsaw 2\n'), fixture(mark+mark), feedbackShaderFixture(c => {
+    c.passes[0].wgsl = mark + c.passes[0].wgsl;
+    c.passes[0].channels[3] = { kind: 'buffer', pass: 'buffer-a' };
+  })]) {
+    const response = runHyaImportTask(request('import', { bytes }));
+    assert.equal(response.ok, false); assert.match(response.error, /拼图交互/);
+  }
+  const example = readFileSync(new URL('../jigsaw-puzzle/examples/star-circuit.hya', import.meta.url));
+  const imported = runHyaImportTask(request('import', { bytes: Uint8Array.from(example).buffer }));
+  assert.ok(imported.ok, imported.error);
+  const savedPuzzle = { ...saved(), animation: imported.result.animation };
+  const exported = runHyaImportTask(request('export', { saved: savedPuzzle }));
+  assert.ok(exported.ok, exported.error);
+  const restored = runHyaImportTask(request('import', { bytes: exported.result.bytes }));
+  assert.ok(restored.ok, restored.error);
+  assert.match(restored.result.document.nodes[0].components[0].passes[0].wgsl, /@haiyue-jigsaw 1/);
+  assert.equal(restored.result.saved.animation.dataUrl, savedPuzzle.animation.dataUrl);
+});
+
+test('source ID maps cover tabs, impact glass, spherical seams and poles with the exact neighbors', () => {
+  for (const [cut, count] of [['classic', 144], ['glass', 144], ['sphere', 32], ['sphere', 42], ['sphere', 92]]) {
+    const puzzle = createPuzzle(12, 12, 1.6, false, 1042, cut, undefined, { count, guided: true, yaw: 0, pitch: 0 });
+    const map = buildJigsawMap(puzzle), pixels = map.subarray(MAX_PIECES * MAP_SIZE * 4);
+    const ids = new Set();
+    for (let i = 0; i < pixels.length; i += 4) ids.add(pixels[i]);
+    assert.equal(ids.size, count); assert.ok(!ids.has(0));
+    const at = (u, v) => pixels[4 * (Math.min(MAP_SIZE-1, Math.floor(v*MAP_SIZE))*MAP_SIZE + Math.min(MAP_SIZE-1, Math.floor(u*MAP_SIZE)))] - 1;
+    for (const piece of puzzle.pieces) {
+      if (piece.face) {
+        const n = piece.face.normal;
+        assert.equal(at(.5+Math.atan2(n.x,n.z)/(2*Math.PI), .5+Math.asin(n.y)/Math.PI), piece.id);
+      }
+      for (const id of piece.neighbors ?? []) {
+        assert.equal(map[(piece.id*MAP_SIZE+id)*4], 255);
+        assert.equal(map[(id*MAP_SIZE+piece.id)*4], 255);
+      }
+    }
+    if (cut === 'classic') {
+      const sign = puzzle.pieces[0].edges[1];
+      assert.equal(at((1 + .10 * sign / 1.6) / 12, .5 / 12), sign === 1 ? 0 : 1);
+      assert.equal(map[4],255); assert.equal(map[13*4],0);
+    }
+  }
+});
+
+test('one shared input upload preserves events, short taps, key edges, and off-board joins', () => {
+  const writes = [];
+  const bridge = new JigsawInput({ queue: { writeTexture: (dest, data) => writes.push([dest, data.slice()]) } }, {});
+  const p = createPuzzle(1, 2, 2, false, 1042);
+  bridge.attach(p);
+  assert.deepEqual(writes[0][0].origin, [0, STATE_ROWS]);
+  const state = () => new Float32Array(writes.at(-1)[1].buffer);
+  bridge.sync(-1,-1,false); bridge.flush();
+  assert.equal(state()[1], 0);
+  bridge.sync(-1,-1,false); bridge.flush();
+  assert.equal(writes.length, 2, 'stationary frame does not upload');
+  for (const g of p.groups) Object.assign(g, { x: 40, y: 55 });
+  snapGroup(p, p.groups[0], 2);
+  assert.equal(puzzleProgress(p), 1);
+  bridge.sync(p.groups[0].id, -1, false, undefined, true);
+  bridge.event('drop',0); bridge.event('snap',0,1); bridge.event('complete',0);
+  assert.equal(bridge.key('KeyM', true), false);
+  bridge.key('Space',true); bridge.key('Space',false);
+  bridge.pointer({x:.25,y:.125},true); bridge.pointer({x:.25,y:.125},false);
+  bridge.flush();
+  const a = state();
+  assert.equal(a[1], 1); assert.equal(a[5], 1); assert.equal(a[2*MAP_SIZE], 0);
+  assert.equal(a[MAP_SIZE], a[MAP_SIZE+1]); assert.equal(a[3*MAP_SIZE], 2);
+  assert.deepEqual(Array.from(a.slice(8,12)), [.25,.875,1,1]);
+  assert.equal(a[13*MAP_SIZE+32], 6); assert.equal(a[14],3);
+  assert.deepEqual([0,1,2].map(i => a[14*MAP_SIZE+i*4]), [events.drop,events.snap,events.complete]);
+  bridge.flush();
+  assert.equal(state()[14],0); assert.equal(state()[10],0); assert.equal(state()[13*MAP_SIZE+32],4);
+  for (let i=0;i<35;i++) bridge.event('rotate', i);
+  bridge.flush();
+  assert.deepEqual(Array.from(state().slice(14,17)), [32,3,3]);
+  bridge.clearInput(); bridge.flush();
+  assert.equal(state()[13*MAP_SIZE+32],0);
+  const rect = {x:10,y:20,width:600,height:600};
+  assert.equal(previewPoint({x:100,y:60}, rect, 2), undefined);
+  assert.deepEqual(previewPoint({x:310,y:320}, rect, 2), {x:.5,y:.5});
+  assert.equal(previewPoint({x:70,y:160}, rect, .5), undefined);
+});
+
 test('the built-in Jovian sphere imports and restores as a continuous 2:1 ShaderLab texture', () => {
   const source = readFileSync(new URL('../jigsaw-puzzle/assets/jovian-storm.hya', import.meta.url));
   const imported = runHyaImportTask(request('import', { bytes: Uint8Array.from(source).buffer }));

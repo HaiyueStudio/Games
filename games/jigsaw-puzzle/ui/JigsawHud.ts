@@ -62,6 +62,7 @@ export class JigsawHud extends GameHud {
   private count = 0;
   private fraction = 0;
   private motion = true;
+  private interactive = false;
   private viewport = { width: 1280, height: 800 };
   constructor(engine: HaiyueEngine, world: World, private readonly options: HudOptions) {
     super(engine, world, JIGSAW_CHARS, 1280, 800);
@@ -143,6 +144,7 @@ export class JigsawHud extends GameHud {
   private applyLanguage(): void {
     for (const [label, key] of this.labels) label.setText(text(this.language, key));
     for (const [button, key] of this.buttonLabels) button.setText(key in messages[this.language] ? text(this.language, key as MessageKey) : key);
+    this.updatePreviewLabel();
     this.mode.options = [{ value: 'fixed', label: text(this.language, 'fixed') }, { value: 'rotate', label: text(this.language, 'rotate') }];
     this.skinSelect.options = SKINS.map(value => ({ value, label: text(this.language, value) }));
     this.cut.options = [{ value: 'classic', label: text(this.language, 'classic') }, { value: 'glass', label: text(this.language, 'glass') }, { value:'sphere',label:text(this.language,'sphere') }];
@@ -285,7 +287,16 @@ export class JigsawHud extends GameHud {
     this.setRotationEnabled(this.rotationEnabled);
   }
   setRotationEnabled(enabled: boolean): void { this.rotationEnabled = enabled; for (const key of ['left', 'right']) this.buttons.get(key)!.setDisabled(this.busy || !enabled); }
-  setPreviewVisible(visible: boolean): void { this.previewShade.setVisible(visible); this.preview.setVisible(visible); }
+  setInteractive(enabled: boolean): void {
+    this.interactive = enabled;
+    this.updatePreviewLabel();
+  }
+  private updatePreviewLabel(): void {
+    this.buttons.get('preview')!.setText(text(this.language, !this.interactive ? 'preview' : this.preview.visible ? 'exitInteract' : 'interact'));
+  }
+  setPreviewVisible(visible: boolean): void {
+    this.previewShade.setVisible(visible); this.preview.setVisible(visible); this.updatePreviewLabel();
+  }
   blocks(x: number, y: number): boolean { return !!this.panel || this.preview.visible || y < this.desk.y || y > this.desk.y + this.desk.height; }
   override snapshot() {
     const snapshot = super.snapshot(); return { ...snapshot, panel: this.panel, language: this.language, skin: this.skin,

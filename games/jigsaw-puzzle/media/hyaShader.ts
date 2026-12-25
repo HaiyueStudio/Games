@@ -19,6 +19,15 @@ export interface PuzzleShader {
   passes: ShaderStage[];
   parameters: { slot: number; value: number | boolean | string }[];
 }
+/** A ShaderLab author opts in per pass. Unmarked passes keep their original four channels. */
+export function usesJigsawInput(stage: ShaderStage): boolean {
+  const markers = stage.wgsl.match(/^[ \t]*\/\/[ \t]*@haiyue-jigsaw\b[^\r\n]*/gm);
+  if (!markers) return false;
+  if (markers.length !== 1 || markers[0]!.trim() !== '// @haiyue-jigsaw 1')
+    throw new Error('不支持的 HYA 拼图交互协议版本');
+  if (stage.channels[3]?.kind !== 'none') throw new Error('HYA 拼图交互需要空闲的 iChannel3');
+  return true;
+}
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const pair = (v: unknown): v is number[] => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(Math.fround(v));
@@ -133,6 +142,7 @@ export function puzzleShader(document: ParsedAnimation): PuzzleShader | undefine
     || shader.size[0] !== width || shader.size[1] !== height
     || shader.position && (shader.position[0] !== width / 2 || shader.position[1] !== height / 2))
     throw new Error('拼图只支持铺满画布的独立 HYA 着色器');
+  for (const stage of shader.passes) usesJigsawInput(stage);
   for (const texture of shader.textures) {
     if (!document.resources.some(r => r.type === 'image' && r.id === texture.resources[0]))
       throw new Error('HYA 着色器缺少内嵌图片：' + texture.resources[0]);

@@ -70,6 +70,11 @@ export function areNeighbors(puzzle: Puzzle, i: number, j: number): boolean {
 }
 export function isGroupPlaced(group: Group): boolean { return group.angle === 0 && Math.hypot(group.x, group.y) < 1e-6; }
 export function placedPieces(puzzle: Puzzle): number { return puzzle.groups.filter(isGroupPlaced).reduce((sum, group) => sum + group.pieces.length, 0); }
+export function puzzleProgress(puzzle: Puzzle): number {
+  const count = puzzle.pieces.length;
+  if (puzzle.cutStyle !== 'classic') return placedPieces(puzzle) / count;
+  return count === 1 ? 1 : (count - puzzle.groups.length) / (count - 1);
+}
 export function isPuzzleComplete(puzzle: Puzzle): boolean { return puzzle.sphere ? puzzle.groups.every(isGroupPlaced) : puzzle.groups.length === 1 && (puzzle.cutStyle !== 'glass' || isGroupPlaced(puzzle.groups[0]!)); }
 export function scatter(puzzle: Puzzle, seed: number): void {
   const rng = random(seed), ids = puzzle.pieces.map(p => p.id);
