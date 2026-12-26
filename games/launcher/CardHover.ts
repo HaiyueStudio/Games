@@ -1,8 +1,6 @@
 import type { HaiyueEngine } from '@haiyue/engine';
 import { System, type World } from '@haiyue/engine/ecs';
 import type { RenderCommandContext } from '@haiyue/engine/extension-authoring';
-import { CustomPass } from '@haiyue/engine/postprocess';
-import { PipelineWarmupPlan } from '@haiyue/engine/experimental/renderer';
 import { cardHoverPose } from './cardHoverMotion';
 import type { DesktopRect } from './layout';
 
@@ -11,14 +9,17 @@ export interface HoverCard { id: string; rect: DesktopRect; amount: number }
 const MAX_CARDS = 8;
 const shader = `
 struct Card { bounds:vec4f, pose:vec4f }
-struct Hover { size:vec2f, count:u32, fadeWidth:f32, shelf:vec4f, cards:array<Card,8>, overlays:array<vec4f,4> }
-@group(1) @binding(0) var<uniform> hover:Hover;
-@group(1) @binding(1) var wallpaper:texture_2d<f32>;
-@fragment fn fs_main(input:VertexOutput)->@location(0) vec4f {
- let point=input.uv*hover.size;
- if(any(point<hover.shelf.xy)||any(point>=hover.shelf.xy+hover.shelf.zw)) {
-  return textureSampleLevel(srcTex,srcSampler,input.uv,0);
- }
+struct Hover { size:vec2f, count:u32, fadeWidth:f32, shelf:vec4f, cards:array<Card,8>, overlays:array<vec4f,4>, copyRect:vec4f }
+@group(0) @binding(0) var<uniform> hover:Hover;
+@group(0) @binding(1) var wallpaper:texture_2d<f32>;
+@group(0) @binding(2) var srcTex:texture_2d<f32>;
+@group(0) @binding(3) var srcSampler:sampler;
+@vertex fn vs_main(@builtin(vertex_index) index:u32)->@builtin(position) vec4f {
+ return vec4f(vec2f(f32((index<<1u)&2u),f32(index&2u))*2.0-1.0,0,1);
+}
+@fragment fn fs_main(@builtin(position) pixel:vec4f)->@location(0) vec4f {
+ let uv=pixel.xy/hover.copyRect.zw;
+ let point=uv*hover.size;
  var sample=point;
  var fade=1.0;
  var overlay=false;
@@ -38,19 +39,21 @@ struct Hover { size:vec2f, count:u32, fadeWidth:f32, shelf:vec4f, cards:array<Ca
   }
   sample=clamp(sample,hover.shelf.xy+vec2f(.5),hover.shelf.xy+hover.shelf.zw-vec2f(.5));
  }
- let foreground=textureSampleLevel(srcTex,srcSampler,sample/hover.size,0);
+ let localUv=(sample/hover.size*hover.copyRect.zw-hover.copyRect.xy)/vec2f(textureDimensions(srcTex));
+ let foreground=textureSampleLevel(srcTex,srcSampler,localUv,0);
  if(fade>=1.0) { return foreground; }
- return mix(textureSampleLevel(wallpaper,srcSampler,input.uv,0),foreground,fade);
+ return mix(textureSampleLevel(wallpaper,srcSampler,uv,0),foreground,fade);
 }`;
 
 export class CardHover extends System {
   private device!: GPUDevice;
   private uniform!: GPUBuffer;
-  private pass!: CustomPass;
+  private pipeline!: GPURenderPipeline;
+  private sampler!: GPUSampler;
+  private bindings: GPUBindGroup | null = null;
   private source: GPUTexture | null = null;
   private wallpaper: GPUTexture | null = null;
-  private wallpaperView: GPUTextureView | null = null;
-  private readonly values = new Float32Array(8 + MAX_CARDS * 8 + 16);
+  private readonly values = new Float32Array(8 + MAX_CARDS * 8 + 20);
   constructor(private readonly engine: HaiyueEngine, private readonly cards: () => HoverCard[], private readonly shelf: () => DesktopRect,
     private readonly background: () => GPUTexture | null, private readonly enabled: () => boolean, private readonly overlays: () => DesktopRect[] = () => []) {
     super(() => false); this.name = 'Game OS card hover';
@@ -58,24 +61,34 @@ export class CardHover extends System {
   async init(): Promise<void> {
     const device = this.engine.device; this.device = device;
     this.uniform = device.createBuffer({ label: 'Game OS card hover uniforms', size: this.values.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.pass = new CustomPass({ label: 'Game OS card hover', fragmentCode: shader,
-      extraBindings: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } }],
-      extraEntries: () => [{ binding: 0, resource: { buffer: this.uniform } }, { binding: 1, resource: this.wallpaperView! }] });
-    this.pass.prepare(device, this.engine.format);
-    const warmup = new PipelineWarmupPlan('Game OS card hover'); this.pass.contributePipelineWarmup(warmup, device); await warmup.run();
+    this.sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
+    const module = device.createShaderModule({ label: 'Game OS card hover', code: shader });
+    this.pipeline = await device.createRenderPipelineAsync({ label: 'Game OS card hover', layout: 'auto',
+      vertex: { module, entryPoint: 'vs_main' }, fragment: { module, entryPoint: 'fs_main', targets: [{ format: this.engine.format }] } });
   }
   record(_world: World, context: RenderCommandContext): this {
     const cards = this.cards().sort((first, second) => second.amount - first.amount).slice(0, MAX_CARDS);
     const wallpaper = this.background();
     if (!this.enabled() || !wallpaper) return this;
-    if (this.wallpaper !== wallpaper) { this.wallpaper = wallpaper; this.wallpaperView = wallpaper.createView(); }
     const target = this.engine.context!.getCurrentTexture(), device = this.device;
-    if (!this.source || this.source.width !== target.width || this.source.height !== target.height) {
-      if (this.source) this.retire(this.source);
-      this.source = device.createTexture({ label: 'Game OS card hover source', size: [target.width, target.height], format: this.engine.format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING });
-    }
     const shelf = this.shelf();
+    // Copy only the shelf's physical pixels. Round outwards for fractional display scaling.
+    const sx = target.width / this.engine.displayWidth, sy = target.height / this.engine.displayHeight;
+    const x = Math.max(0, Math.floor(shelf.x * sx)), y = Math.max(0, Math.floor(shelf.y * sy));
+    const width = Math.min(target.width, Math.ceil((shelf.x + shelf.width) * sx)) - x;
+    const height = Math.min(target.height, Math.ceil((shelf.y + shelf.height) * sy)) - y;
+    if (width <= 0 || height <= 0) return this;
+    if (!this.source || this.source.width !== width || this.source.height !== height) {
+      if (this.source) this.retire(this.source);
+      this.source = device.createTexture({ label: 'Game OS card hover source', size: [width, height], format: this.engine.format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING });
+      this.bindings = null;
+    }
+    if (!this.bindings || this.wallpaper !== wallpaper) {
+      this.wallpaper = wallpaper;
+      this.bindings = device.createBindGroup({ layout: this.pipeline.getBindGroupLayout(0), entries: [
+        { binding: 0, resource: { buffer: this.uniform } }, { binding: 1, resource: wallpaper.createView() },
+        { binding: 2, resource: this.source.createView() }, { binding: 3, resource: this.sampler }] });
+    }
     this.values.set([this.engine.displayWidth, this.engine.displayHeight, 0, this.engine.displayWidth < 600 ? 32 : 52, shelf.x, shelf.y, shelf.width, shelf.height]);
     new Uint32Array(this.values.buffer)[2] = cards.length;
     cards.forEach((card, index) => {
@@ -85,9 +98,13 @@ export class CardHover extends System {
     });
     this.values.fill(0, 8 + MAX_CARDS * 8);
     this.overlays().slice(0, 4).forEach((rect, index) => this.values.set([rect.x, rect.y, rect.width, rect.height], 8 + MAX_CARDS * 8 + index * 4));
+    this.values.set([x, y, target.width, target.height], this.values.length - 4);
     device.queue.writeBuffer(this.uniform, 0, this.values);
-    context.encoder.copyTextureToTexture({ texture: target }, { texture: this.source }, [target.width, target.height]);
-    this.pass.apply(context.encoder, this.source, target.createView(), device);
+    context.encoder.copyTextureToTexture({ texture: target, origin: [x, y] }, { texture: this.source }, [width, height]);
+    const pass = context.encoder.beginRenderPass({ label: 'Game OS shelf composite',
+      colorAttachments: [{ view: target.createView(), loadOp: 'load', storeOp: 'store' }] });
+    pass.setPipeline(this.pipeline); pass.setBindGroup(0, this.bindings);
+    pass.setScissorRect(x, y, width, height); pass.draw(3); pass.end();
     return this;
   }
   private retire(texture: GPUTexture | GPUBuffer): void {
@@ -96,6 +113,6 @@ export class CardHover extends System {
   override destroy(): this {
     if (this.source) { this.retire(this.source); this.source = null; }
     if (this.uniform) this.retire(this.uniform);
-    this.pass?.destroy(); return super.destroy();
+    this.bindings = null; this.wallpaper = null; return super.destroy();
   }
 }

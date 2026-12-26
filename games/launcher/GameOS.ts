@@ -62,6 +62,7 @@ export class GameOS {
     const chars = [...new Set(DESKTOP_TEXT + catalogText + '↑↓←→ /：·，。！设备模拟器正在初始化图形与资源代码按需载入不会下载整个游戏库准备就绪加载失败返回游戏库重新加载检查网络连接超时重试屏幕手机平板左右滑动切换点击启动图标独立打开退出全屏横竖屏鼠标模拟触摸图标桌面主页上一页下一页' + ascii)].join('');
     this.gui = new GuiSystem(this.engine, { textInputHost: 'browser', font: { chars, fontSize: 36, fontFamily: 'Microsoft YaHei, Segoe UI, sans-serif', atlasSize: 2048 } });
     this.gui.focus.subscribe(this.focusChanged);
+    this.world.addEntity(new Entity('Desktop artwork and carousel').addComponent(this.desktop.artworkRoot));
     this.world.addEntity(new Entity('Native desktop controls').addComponent(this.desktop.root));
     this.world.addSystem(this.gui);
     this.world.addSystem(backdrop);
@@ -85,13 +86,13 @@ export class GameOS {
   }
   setState(state: DesktopState, resetScroll = false): void { this.state = state; this.desktop.setState(state, resetScroll); }
   setLoading(progress: GameProgress | null, title = ''): void {
-    this.loading = !!progress; this.desktop.showLoading(progress, title); this.desktop.root.root.setVisible(this.loading || !this.panel); this.panel?.root.root.setVisible(!this.loading);
+    this.loading = !!progress; this.desktop.showLoading(progress, title); this.desktop.setVisible(this.loading || !this.panel); this.panel?.root.root.setVisible(!this.loading);
   }
   setPanel(panel: LauncherPanel | null): void {
     if (this.panelEntity) { this.world.removeEntity(this.panelEntity); this.panel?.destroy(); }
     this.panel = panel; this.panelEntity = panel ? new Entity('Launcher device simulator').addComponent(panel.root) : null;
     if (this.panelEntity) this.world.addEntity(this.panelEntity);
-    this.desktop.root.root.setVisible(this.loading || !panel); panel?.root.root.setVisible(!this.loading);
+    this.desktop.setVisible(this.loading || !panel); panel?.root.root.setVisible(!this.loading);
     panel?.resize(this.engine.displayWidth, this.engine.displayHeight); this.pendingFocus = null; this.gui?.focus.blur();
   }
   movePanel(horizontal: number, vertical: number): void { this.panel?.move(horizontal, vertical); }

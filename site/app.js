@@ -13,6 +13,7 @@ let storage;
 try { storage = localStorage; } catch {}
 const library = new LibraryState(storage);
 let games = [], visible = [], selectedId = '', selectionActive = false, category = 'all', view = 'all', search = '', error = '', ready = false;
+let presented = [];
 let gameRoot = null, simulator = null, simulatorCode = null, transition = 0, phase = 'desktop';
 const navigation = new GameNavigation(() => { if (ready) void syncRoute(); });
 const selectedGame = () => games.find(game => game.id === selectedId);
@@ -34,11 +35,15 @@ canvas.style.cssText = 'position:fixed;inset:0;z-index:2;';
 function render(resetScroll = false) {
   visible = filterGames(games, { category, term: search, view, ...library });
   if (resetScroll || !visible.some(game => game.id === selectedId)) { selectedId = visible[0]?.id ?? ''; selectionActive = false; }
-  gameOS.setState({ games: visible.map(presentation), selected: selectedGame() ? presentation(selectedGame()) : null, selectionActive, view, category, search, total: games.length, favorites: library.favorites.length, error }, resetScroll);
+  presented = visible.map(presentation);
+  renderSelection(resetScroll);
+}
+function renderSelection(resetScroll = false) {
+  gameOS.setState({ games: presented, selected: presented.find(game => game.id === selectedId) ?? null, selectionActive, view, category, search, total: games.length, favorites: library.favorites.length, error }, resetScroll);
 }
 function selectGame(id, focus = false) {
   if (!visible.some(game => game.id === id)) return;
-  if (selectedId !== id || !selectionActive) { selectedId = id; selectionActive = true; gameOS.audio.cue('select',id); render(); }
+  if (selectedId !== id || !selectionActive) { selectedId = id; selectionActive = true; gameOS.audio.cue('select',id); renderSelection(); }
   if (focus) gameOS.focusCard(id);
 }
 function move(horizontal, vertical) {

@@ -8,13 +8,13 @@ import { backdropDownsampleShader, backdropGlassShader, backdropImageShader, bac
 import type { DesktopRect } from './layout';
 
 const FADE_SECONDS = .85;
-type Picture = { url: string; image: HTMLImageElement; texture?: GPUTexture };
+type Picture = { url: string; image: ImageData; texture?: GPUTexture };
 
 /** Wallpaper artwork rendered through Engine CustomPass, beneath the native GUI. */
 export class GameBackdrop extends System {
   private current: Picture | null = null;
   private incoming: Picture | null = null;
-  private desired: { url: string; image: HTMLImageElement | null } | null = null;
+  private desired: { url: string; image: ImageData | null } | null = null;
   private elapsed = 0;
   private width = 1;
   private height = 1;
@@ -45,6 +45,7 @@ export class GameBackdrop extends System {
   private readonly textures = new Set<GPUTexture>();
   private draws = 0;
   private uploads = 0;
+  artworkVersion = 0;
   constructor(private readonly base: GuiImage, private readonly overlay: GuiImage, private readonly shade: HTMLCanvasElement) {
     super(() => false); this.name = 'Game OS wallpaper transition';
     base.setVisible(false); overlay.setVisible(false);
@@ -76,16 +77,18 @@ export class GameBackdrop extends System {
     this.blurPass.contributePipelineWarmup(warmup, device);
     try { await warmup.run(); } catch (error) { this.destroy(); throw error; }
   }
-  request(url: string, image: HTMLImageElement | null): void {
-    this.desired = { url, image: image?.complete && image.naturalWidth ? image : null };
+  request(url: string, image: ImageData | null): void {
+    if (url !== this.desired?.url) this.artworkVersion++;
+    this.desired = { url, image };
   }
-  ready(url: string, image: HTMLImageElement): void {
+  ready(url: string, image: ImageData): void {
     if (this.desired?.url === url) this.desired.image = image;
   }
   private start(motion: boolean): void {
     const desired = this.desired;
     if (this.incoming || !desired?.image || desired.url === this.current?.url) return;
     const picture: Picture = { url: desired.url, image: desired.image };
+    this.artworkVersion++;
     if (!this.current || !motion) {
       if (this.current?.texture) this.retire(this.current.texture);
       this.current = picture; this.base.setVisible(true); this.base.markDirty(GuiDirtyFlags.Visual); this.repaint = true;
@@ -103,9 +106,10 @@ export class GameBackdrop extends System {
     if (!this.incoming) return;
     this.elapsed = motion ? Math.min(FADE_SECONDS, this.elapsed + Math.max(0, delta)) : FADE_SECONDS;
     if (this.elapsed < FADE_SECONDS) {
-      this.repaint = true; this.base.markDirty(GuiDirtyFlags.Visual); return;
+      this.repaint = true; return;
     }
     const previous = this.current;
+    this.artworkVersion++;
     this.current = this.incoming; this.incoming = null; this.repaint = true;
     this.base.markDirty(GuiDirtyFlags.Visual);
     this.overlay.setVisible(false); this.overlay.setSource(null); this.toView = null;
@@ -131,8 +135,8 @@ export class GameBackdrop extends System {
     this.width = width; this.height = height; this.header = header; this.bottomStart = bottomStart;
     if (this.current && changed) { this.repaint = true; this.base.markDirty(GuiDirtyFlags.Visual); }
   }
-  private cover(image: HTMLImageElement): [number, number, number, number] {
-    const aspect = this.width / this.height, ratio = image.naturalWidth / image.naturalHeight;
+  private cover(image: ImageData): [number, number, number, number] {
+    const aspect = this.width / this.height, ratio = image.width / image.height;
     const width = Math.min(1, aspect / ratio), height = Math.min(1, ratio / aspect);
     return [(1 - width) / 2, (1 - height) / 2, width, height];
   }
@@ -162,9 +166,9 @@ export class GameBackdrop extends System {
     const texture = this.engine!.device.createTexture({ label, size: [width, height], format: 'rgba8unorm', usage });
     this.textures.add(texture); return texture;
   }
-  private upload(image: HTMLImageElement): GPUTexture {
-    const texture = this.texture('Game OS wallpaper image', image.naturalWidth, image.naturalHeight, GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT);
-    this.engine!.device.queue.copyExternalImageToTexture({ source: image }, { texture }, [image.naturalWidth, image.naturalHeight]);
+  private upload(image: ImageData): GPUTexture {
+    const texture = this.texture('Game OS wallpaper image', image.width, image.height, GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST);
+    this.engine!.device.queue.writeTexture({ texture }, image.data.buffer, { bytesPerRow: image.width * 4 }, [image.width, image.height]);
     this.uploads++; return texture;
   }
   private retire(texture: GPUTexture): void {
@@ -182,6 +186,7 @@ export class GameBackdrop extends System {
   override destroy(): this {
     if (this.disposed) return this;
     this.disposed = true; this.overlay.setVisible(false); this.overlay.setSource(null); this.base.setSource(null);
+    this.current = this.incoming = this.desired = null;
     for (const texture of this.textures) this.retire(texture);
     for (const buffer of [this.uniform, this.glassUniform]) if (buffer) void this.engine!.device.queue.onSubmittedWorkDone().then(() => buffer.destroy(), () => buffer.destroy());
     this.transitionPass?.destroy(); this.imagePass?.destroy(); this.downsamplePass?.destroy(); this.glassPass?.destroy(); this.blurPass?.destroy(); return super.destroy();

@@ -27,17 +27,22 @@ export const DESKTOP_TEXT = '滚轮拖动浏览设置音效点击与选中时的
 export class DesktopGui {
   readonly root = new GuiRoot({ style: { fontFamily: 'Microsoft YaHei, Segoe UI, sans-serif', fontSize: 14 }, theme: { fontFamily: 'Microsoft YaHei, Segoe UI, sans-serif', fontSize: 14,
     colors: { text: '#edf7ff', textMuted: '#b5c7db', primary: '#b9f5a8', background: '#0d2135', surface: '#142c46', border: '#507589', hover: '#294d66', active: '#20495c', disabled: '#64748b', danger: '#e58386' } } });
+  // Keep high-frequency scroll and caption invalidations outside the themed controls tree.
+  readonly artworkRoot = new GuiRoot({ id: 'desktop-artwork', theme: this.root.theme });
   readonly search: GuiInput;
   readonly shelf: MomentumScrollView;
   private readonly nodes = new Map<string, GuiElement>();
   private readonly rectangles = new Map<GuiElement, DesktopRect>();
   private readonly cards = new Map<string, GuiButton>();
-  private readonly cardMotion = new Map<string, { info: number; glow: number; hover: number; hoverable: boolean }>();
+  private readonly cardMotion = new Map<string, { details: GuiElement; info: number; glow: number; hover: number; hoverable: boolean }>();
   private readonly textures = cardTextures();
   private readonly icons = { gamepad: inputIcon('gamepad'), mobile: inputIcon('mobile'), keyboard: inputIcon('keyboard') };
   private readonly images = new Map<string, HTMLImageElement>();
   private readonly imageUrls = new Map<GuiImage, string>();
   private readonly artwork = new CarouselArtwork((url, image) => this.backdrop.ready(url, image));
+  private lastWindow: ReturnType<typeof artworkWindow> | null = null;
+  private lastArtworkVersion = -1;
+  private lastMotion: boolean | undefined;
   private readonly backdrop: GameBackdrop;
   private readonly settingsModal: GuiModal;
   private state: DesktopState = { games: [], selected: null, selectionActive: false, view: 'all', category: 'all', search: '', total: 0, favorites: 0, error: '' };
@@ -58,9 +63,10 @@ export class DesktopGui {
   private tooltipOpacity = 0;
   private readonly carouselGlow = [0, 0];
   constructor(private readonly actions: DesktopActions) {
-    this.panel('wallpaper-base', '#050d1b');
-    this.backdrop = new GameBackdrop(this.image('wallpaper-a'), this.image('wallpaper-b'), backdropShade());
-    this.add(new GuiImage({ ...fill, id: 'wallpaper-shade', pointerFilter: 'ignore' }));
+    const artwork = this.artworkRoot.root;
+    this.panel('wallpaper-base', '#050d1b', 0, artwork);
+    this.backdrop = new GameBackdrop(this.image('wallpaper-a', artwork), this.image('wallpaper-b', artwork), backdropShade());
+    this.add(new GuiImage({ ...fill, id: 'wallpaper-shade', pointerFilter: 'ignore' }), artwork);
     this.panel('header', 'rgba(5,12,24,.42)');
     const brand = haiyueBrand();
     const logo = this.image('brand-logo'), logoUrl = document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href;
@@ -81,9 +87,9 @@ export class DesktopGui {
     (this.nodes.get('nav-tooltip') as GuiLabel).setTextAlign('center');
     this.image('nav-tooltip-arrow').setSource(tooltipArt.arrow);
     this.visible('nav-tooltip', false); this.visible('nav-tooltip-arrow', false);
-    this.label('hero-kicker', '准备就绪 · 即刻游玩', 11, '#c5f3ac'); this.label('hero-tags', '', 11, '#c2dded');
-    for (const kind of ['gamepad', 'mobile', 'keyboard'] as const) this.add(new GuiImage({ ...fill, id: 'hero-' + kind, source: this.icons[kind], pointerFilter: 'ignore' }));
-    this.label('hero-title', '你的下一场冒险', 32); this.label('hero-description', '正在载入游戏库…', 14, '#c1d3e0');
+    this.label('hero-kicker', '准备就绪 · 即刻游玩', 11, '#c5f3ac', 'transparent', artwork); this.label('hero-tags', '', 11, '#c2dded', 'transparent', artwork);
+    for (const kind of ['gamepad', 'mobile', 'keyboard'] as const) this.add(new GuiImage({ ...fill, id: 'hero-' + kind, source: this.icons[kind], pointerFilter: 'ignore' }), artwork);
+    this.label('hero-title', '你的下一场冒险', 32, '#edf7ff', 'transparent', artwork); this.label('hero-description', '正在载入游戏库…', 14, '#c1d3e0', 'transparent', artwork);
     this.button('play', 'A  开始游戏  →', () => { if (this.state.selected) actions.launch(this.state.selected.id); }, true);
     this.button('favorite', '♡', actions.favorite);
     this.button('external', '↗', () => { if (this.state.selected) actions.external(this.state.selected.id); });
@@ -93,7 +99,7 @@ export class DesktopGui {
       this.button(id, '', () => this.browse(index ? 1 : -1)).setStyle({ icon: index ? carouselArt.next : carouselArt.previous, iconSize: 20, iconGap: 0 });
     }
     this.search = this.add(new GuiInput({ ...fill, id: 'search', placeholder: '搜索游戏', onChange: value => actions.search(value), style: { backgroundColor: 'transparent', borderColor: 'transparent', radius: 0, padding: 0, contentInsets: Object.freeze({ top: 0, bottom: 0, left: 8, right: 8 }) } }));
-    this.shelf = this.add(new MomentumScrollView({ ...fill, id: 'shelf', axis: 'horizontal', showScrollbar: false, inertia: true, inertiaStrength: 1.2, style: { backgroundColor: 'transparent', borderColor: 'transparent', padding: 0 } }));
+    this.shelf = this.add(new MomentumScrollView({ ...fill, id: 'shelf', axis: 'horizontal', showScrollbar: false, inertia: true, inertiaStrength: 1.2, style: { backgroundColor: 'transparent', borderColor: 'transparent', padding: 0 } }), artwork);
     this.shelf.on('pointerenter', () => { this.previewExitDelay = 0; });
     this.shelf.on('pointerleave', event => this.queuePreviewExit(event.detail as GuiPointerEvent));
     this.label('empty-title', '', 20); this.label('empty-description', '', 12, '#b6ccde'); this.button('empty-reset', '浏览全部游戏  →', () => actions.view('all'));
@@ -177,7 +183,16 @@ export class DesktopGui {
     node.setSource(image.complete && image.naturalWidth ? image : null); this.fitImage(node);
   }
   setState(state: DesktopState, resetScroll = false): void {
+    this.lastWindow = null;
     if (resetScroll || state.selected?.id !== this.state.selected?.id || !state.games.some(game => game.id === this.previewId)) { this.previewId = null; this.previewExitDelay = 0; }
+    if (!resetScroll && state.games === this.state.games && state.selected) {
+      this.state = state;
+      this.updateSelection();
+      this.syncCardWindow(this.artworkWindow().indices);
+      if (state.selectionActive) this.reveal(state.selected.id);
+      return;
+    }
+    this.lastMotion = undefined;
     this.state = state; this.search.setValue(state.search);
     for (const [value] of views) this.nodes.get(`view-${value}`)!.setThemeResource(osButtonTheme('topbar', value === 'all' ? state.view !== 'favorites' : state.view === value));
     const visible = new Set(state.games.map(game => game.id));
@@ -191,42 +206,50 @@ export class DesktopGui {
         // Build detached cards so offscreen metadata never expands the live GUI tree.
         card = this.button(`game-${game.id}`, '', () => this.actions.launch(game.id), false, null);
         this.cards.set(game.id, card);
-        const animation = { info: 0, glow: 0, hover: 0, hoverable: false }; this.cardMotion.set(game.id, animation);
+        const details = new GuiElement({ ...fill, id: `details-${game.id}`, pointerFilter: 'ignore', style: { padding: 0 } });
+        const animation = { details, info: 0, glow: 0, hover: 0, hoverable: false }; this.cardMotion.set(game.id, animation);
         card.on('pointerenter', event => {
           animation.hoverable = (event.detail as GuiPointerEvent).nativeEvent.pointerType !== 'touch';
           if (animation.hoverable) { this.previewExitDelay = 0; this.actions.sound?.('select', game.id); this.previewId = game.id; this.backdropDirty = true; }
         });
         card.on('pointerleave', event => { if (this.previewId === game.id) this.queuePreviewExit(event.detail as GuiPointerEvent); });
         this.image(`cover-${game.id}`, card);
-        this.add(new GuiImage({ ...fill, id: `caption-${game.id}`, source: this.textures.shade, visible: false, pointerFilter: 'ignore' }), card);
-        this.label(`title-${game.id}`, game.title, 15, '#f1f8ff', 'transparent', card);
+        this.add(new GuiImage({ ...fill, id: `caption-${game.id}`, source: this.textures.shade, pointerFilter: 'ignore' }), details);
+        this.label(`title-${game.id}`, game.title, 15, '#f1f8ff', 'transparent', details);
         for (const [tag, text, background] of [['genre', game.genre, GENRE_COLORS[game.genre] ?? '#e24ac9'], ['dimension', game.threeD ? '3D' : '2D', game.threeD ? '#8b4df0' : '#009dd1']]) {
-          this.label(`${tag}-${game.id}`, text!, 10, '#ffffff', background!, card).setTextAlign('center');
+          this.add(new GuiImage({ ...fill, id: `${tag}-bg-${game.id}`, source: this.textures.badge, tint: background!, pointerFilter: 'ignore' }), details);
+          this.label(`${tag}-${game.id}`, text!, 10, '#ffffff', 'transparent', details).setTextAlign('center');
         }
         for (const [prefix, kind, color] of [['input', 'gamepad', '#ef4586'], ['mobile', 'mobile', '#00ad93'], ['keyboard', 'keyboard', '#347cf4']] as const) {
-          this.add(new GuiImage({ ...fill, id: `${prefix}-${game.id}`, source: this.icons[kind], pointerFilter: 'ignore', style: { backgroundColor: color, radius: 4 } }), card);
+          this.add(new GuiImage({ ...fill, id: `${prefix}-${game.id}`, source: this.icons[kind], pointerFilter: 'ignore', style: { backgroundColor: color, radius: 4 } }), details);
         }
-        this.label(`heart-${game.id}`, '', 17, '#d8f7b5', 'transparent', card);
-        this.add(new GuiImage({ ...fill, id: `glow-${game.id}`, source: this.textures.glow, visible: false, pointerFilter: 'ignore' }), card);
-        for (const prefix of ['title', 'genre', 'dimension', 'input', 'mobile', 'keyboard', 'heart']) this.visible(`${prefix}-${game.id}`, false);
-        for (const child of [...card.children]) if (child.id !== `cover-${game.id}`) card.remove(child);
+        this.label(`heart-${game.id}`, '', 17, '#d8f7b5', 'transparent', details);
+        this.add(new GuiImage({ ...fill, id: `glow-${game.id}`, source: this.textures.glow, pointerFilter: 'ignore' }), details);
       }
       card.setVisible(true); card.setStyle({ borderColor: '#426476', backgroundColor: '#102c3c' });
       this.text(`heart-${game.id}`, game.favorite ? '♥' : '');
     }
-    const selected = state.selected;
-    this.text('hero-title', selected?.title ?? (state.error ? '游戏库暂时无法载入' : '你的下一场冒险'));
-    this.text('hero-tags', selected ? `${selected.genre}    ${selected.threeD ? '3D 世界' : '2D 游戏'}` : '');
-    this.refreshBackdrop();
-    (this.nodes.get('favorite') as GuiButton).setText(selected?.favorite ? '♥' : '♡');
-    this.nodes.get('favorite')!.setThemeResource(osButtonTheme('icon', !!selected?.favorite));
-    for (const id of ['play', 'favorite', 'external']) this.nodes.get(id)!.setDisabled(!selected);
     this.text('empty-title', state.error ? '游戏库暂时无法载入' : state.search ? '没有找到匹配的游戏' : state.view === 'favorites' ? '还没有收藏' : '还没有游玩记录');
     this.text('empty-description', state.error || (state.search ? '试试其他游戏名称。' : '回到游戏库，开启下一场游戏。'));
     for (const id of ['empty-title', 'empty-description', 'empty-reset']) this.visible(id, !state.games.length);
     if (resetScroll) this.shelf.scrollTo(0);
     this.resize(this.layout.width, this.layout.height);
     if (state.selectionActive && state.selected) this.reveal(state.selected.id);
+  }
+  private updateSelection(): void {
+    const { selected, error, games } = this.state, { hero } = this.layout;
+    this.text('hero-title', selected?.title ?? (error ? '游戏库暂时无法载入' : '你的下一场冒险'));
+    this.text('hero-tags', selected ? `${selected.genre}    ${selected.threeD ? '3D 世界' : '2D 游戏'}` : '');
+    this.text('hero-description', this.wrap(selected?.description ?? error, this.rectangles.get(this.nodes.get('hero-description')!)!.width, 14, 2));
+    for (const kind of ['gamepad', 'mobile', 'keyboard'] as const)
+      this.visible('hero-' + kind, hero.height > 160 && !!selected && (kind === 'keyboard' || selected[kind]));
+    this.refreshBackdrop();
+    (this.nodes.get('favorite') as GuiButton).setText(selected?.favorite ? '♥' : '♡');
+    this.nodes.get('favorite')!.setThemeResource(osButtonTheme('icon', !!selected?.favorite));
+    for (const id of ['play', 'favorite', 'external']) this.nodes.get(id)!.setDisabled(!selected);
+    const index = games.findIndex(game => game.id === selected?.id);
+    this.nodes.get('carousel-prev')!.setDisabled(index <= 0);
+    this.nodes.get('carousel-next')!.setDisabled(index < 0 || index >= games.length - 1);
   }
   resize(width: number, height: number): void {
     const layout = this.layout = desktopLayout(width, height), { hero, shelf, gap } = layout;
@@ -250,13 +273,11 @@ export class DesktopGui {
     this.place('hero-tags', { x: hero.x + inset, y: hero.y + 35, width: heroTextWidth, height: 20 }); this.visible('hero-tags', hero.height > 160);
     for (const [index, kind] of (['gamepad', 'mobile', 'keyboard'] as const).entries()) {
       this.place('hero-' + kind, { x: hero.x + inset + 118 + index * 23, y: hero.y + 35, width: 18, height: 18 });
-      this.visible('hero-' + kind, hero.height > 160 && !!this.state.selected && (kind === 'keyboard' || this.state.selected[kind]));
     }
     this.place('hero-title', { x: hero.x + inset, y: hero.y + (tightHero ? 4 : hero.height > 160 ? 60 : 36), width: heroTextWidth, height: tightHero ? 30 : hero.height < 160 ? 36 : 44 });
     (this.nodes.get('hero-title') as GuiLabel).setFontSize(tightHero ? 24 : layout.compact || layout.shallow ? 26 : 34);
     const descriptionWidth = layout.shallow ? heroTextWidth : hero.width * .62;
     this.place('hero-description', { x: hero.x + inset, y: hero.y + 111, width: descriptionWidth, height: 52 }); this.visible('hero-description', hero.height > 210);
-    this.text('hero-description', this.wrap(this.state.selected?.description ?? this.state.error, descriptionWidth, 14, 2));
     const playWidth = Math.min(184, heroTextWidth - 92), playTop = hero.y + hero.height - (tightHero ? 38 : 54), playHeight = tightHero ? 32 : 38;
     this.place('play', { x: hero.x + inset, y: playTop, width: playWidth, height: playHeight });
     this.place('favorite', { x: hero.x + inset + playWidth + 8, y: playTop, width: 36, height: playHeight });
@@ -267,8 +288,7 @@ export class DesktopGui {
       this.place(id, rect);
       this.place(`${id}-halo`, { x: rect.x - 10, y: rect.y - 10, width: rect.width + 20, height: rect.height + 20 });
     }
-    const selectionIndex = this.state.games.findIndex(game => game.id === this.state.selected?.id);
-    this.nodes.get('carousel-prev')!.setDisabled(selectionIndex <= 0); this.nodes.get('carousel-next')!.setDisabled(selectionIndex < 0 || selectionIndex >= this.state.games.length - 1);
+    this.updateSelection();
     this.place(this.shelf, shelf);
     this.state.games.forEach((game, index) => {
       const card = this.cards.get(game.id)!;
@@ -277,8 +297,10 @@ export class DesktopGui {
       this.place(`cover-${game.id}`, { x: 1, y: 1, width: layout.cardWidth - 2, height: layout.cardHeight - 2 });
       this.place(`caption-${game.id}`, { x: 1, y: 1, width: layout.cardWidth - 2, height: layout.cardHeight - 2 });
       this.place(`title-${game.id}`, { x: 10, y: layout.cardHeight - 49, width: layout.cardWidth - 22, height: 25 }); this.text(`title-${game.id}`, this.wrap(game.title, layout.cardWidth - 22, 15, 1));
-      this.place(`genre-${game.id}`, { x: 10, y: layout.cardHeight - 24, width: 32, height: 17 });
-      this.place(`dimension-${game.id}`, { x: 46, y: layout.cardHeight - 24, width: 24, height: 17 });
+      for (const [tag, x, width] of [['genre', 10, 32], ['dimension', 46, 24]] as const) {
+        const rect = { x, y: layout.cardHeight - 24, width, height: 17 };
+        this.place(`${tag}-${game.id}`, rect); this.place(`${tag}-bg-${game.id}`, rect);
+      }
       this.place(`input-${game.id}`, { x: 74, y: layout.cardHeight - 24, width: 19, height: 19 });
       this.place(`mobile-${game.id}`, { x: 96, y: layout.cardHeight - 24, width: 19, height: 19 });
       this.place(`keyboard-${game.id}`, { x: 118, y: layout.cardHeight - 24, width: 19, height: 19 });
@@ -321,6 +343,9 @@ export class DesktopGui {
   }
   updateClock(): void { const minute = Math.floor(Date.now() / 60000); if (minute === this.clockMinute) return; this.clockMinute = minute; this.text('clock', new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })); }
   get columns(): number { return this.layout.columns; }
+  setVisible(visible: boolean): void {
+    this.artworkRoot.root.setVisible(visible); this.root.root.setVisible(visible);
+  }
   showLoading(progress: GameProgress | null, title = ''): void {
     this.loading = progress;
     for (const id of ['load-shade', 'load-title', 'load-stage', 'load-resources', 'load-track', 'load-bar', 'load-cancel']) this.visible(id, !!progress);
@@ -368,9 +393,11 @@ export class DesktopGui {
     }
     for (const id of ['nav-tooltip', 'nav-tooltip-arrow']) { this.visible(id, this.tooltipOpacity > 0); this.nodes.get(id)!.setStyle({ opacity: Math.round(this.tooltipOpacity * 255) / 255 }); }
     if (!hint && !this.tooltipOpacity) this.tooltipId = '';
-    const duration = motion ? OS_BUTTON_HOVER_MS : 0;
-    for (const node of this.nodes.values()) if (node instanceof GuiButton && node.hoverTransitionMs !== duration) node.hoverTransitionMs = duration;
-    for (const kind of ['effects', 'music']) { const node = this.nodes.get(`settings-${kind}`) as GuiSwitch; node.thumbTransitionMs = motion ? 180 : 0; node.colorTransitionMs = motion ? 180 : 0; }
+    if (motion !== this.lastMotion) {
+      this.lastMotion = motion;
+      for (const node of this.nodes.values()) if (node instanceof GuiButton) node.hoverTransitionMs = motion ? OS_BUTTON_HOVER_MS : 0;
+      for (const kind of ['effects', 'music']) { const node = this.nodes.get(`settings-${kind}`) as GuiSwitch; node.thumbTransitionMs = motion ? 180 : 0; node.colorTransitionMs = motion ? 180 : 0; }
+    }
     if (this.loading) {
       this.loadingTime += delta;
       const track = this.rectangles.get(this.nodes.get('load-track')!)!, progress = this.loading;
@@ -388,30 +415,36 @@ export class DesktopGui {
       const halo = this.nodes.get(`${id}-halo`)!;
       halo.setVisible(amount > 0); halo.setStyle({ opacity: Math.round(amount * 255) / 255 });
     }
+    let paintChanged = false;
     for (const game of this.state.games) {
       const card = this.cards.get(game.id)!, state = this.cardMotion.get(game.id)!;
       if (card.parent !== this.shelf) continue;
       const selected = this.state.selectionActive && game.id === this.state.selected?.id;
       const hovered = card.hovered && state.hoverable && !this.shelf.animating && !this.settingsOpen && !this.loading;
       state.hover = advanceCardHover(state.hover, hovered, delta, motion);
-      const infoTarget = card.hovered || selected ? 1 : 0, glowTarget = selected ? 1 : hovered ? .32 : 0;
+      const infoTarget = selected || (card.hovered && !this.shelf.animating) ? 1 : 0, glowTarget = selected ? 1 : hovered ? .32 : 0;
       state.info += (infoTarget - state.info) * blend; state.glow += (glowTarget - state.glow) * blend;
       if (Math.abs(state.info - infoTarget) < .002) state.info = infoTarget;
       if (Math.abs(state.glow - glowTarget) < .002) state.glow = glowTarget;
-      for (const prefix of ['caption', 'title', 'genre', 'dimension', 'input', 'mobile', 'keyboard', 'heart']) {
-        const node = this.nodes.get(`${prefix}-${game.id}`)!;
-        this.decorateCard(card, node, state.info > 0 && (prefix !== 'heart' || game.favorite) && (prefix !== 'input' || game.gamepad) && (prefix !== 'mobile' || game.mobile) && (prefix !== 'keyboard' || card.rect.width >= 150), state.info);
+      const { details } = state;
+      if (!state.info && !state.glow) {
+        if (details.parent) card.remove(details);
+        continue;
       }
-      const glow = this.nodes.get(`glow-${game.id}`)!;
-      this.decorateCard(card, glow, state.glow > 0, state.glow);
+      this.visible(`heart-${game.id}`, game.favorite);
+      this.visible(`input-${game.id}`, game.gamepad);
+      this.visible(`mobile-${game.id}`, game.mobile);
+      this.visible(`keyboard-${game.id}`, card.rect.width >= 150);
+      this.visible(`glow-${game.id}`, state.glow > 0);
+      // The artwork tree has no inherited style overrides. Invalidate its shelf once per frame.
+      for (const node of details.children) {
+        const opacity = Math.round((node.id.startsWith('glow-') ? state.glow : state.info) * 255) / 255;
+        if (node.style.opacity === opacity) continue;
+        node.style = { ...node.style, opacity }; paintChanged = true;
+      }
+      if (!details.parent) card.add(details);
     }
-  }
-  private decorateCard(card: GuiButton, node: GuiElement, visible: boolean, opacity: number): void {
-    node.setVisible(visible);
-    if (visible) {
-      if (node.parent !== card) card.add(node);
-      node.setStyle({ opacity: Math.round(opacity * 255) / 255 });
-    } else if (node.parent === card) card.remove(node);
+    if (paintChanged) this.shelf.markDirty(GuiDirtyFlags.Visual);
   }
   hoverCards(): HoverCard[] {
     if (!this.root.root.visible || this.loading || this.settingsOpen) return [];
@@ -436,6 +469,7 @@ export class DesktopGui {
     for (const card of [...this.shelf.children]) if (!wanted.has(card.id.slice(5))) {
       this.shelf.remove(card);
       const state = this.cardMotion.get(card.id.slice(5))!;
+      if (state.details.parent) card.remove(state.details);
       state.hover = state.info = state.glow = 0;
     }
     for (const id of wanted) {
@@ -445,9 +479,13 @@ export class DesktopGui {
   }
   private syncArtwork(): void {
     const window = this.artworkWindow();
-    this.syncCardWindow(window.indices);
+    const last = this.lastWindow;
+    const moved = !last || last.capacity !== window.capacity || last.visible[0] !== window.visible[0] || last.visible.length !== window.visible.length;
+    if (!moved && !this.artwork.needsSync && this.lastArtworkVersion === this.backdrop.artworkVersion) return;
+    if (moved) this.syncCardWindow(window.indices);
+    this.lastWindow = window; this.lastArtworkVersion = this.backdrop.artworkVersion;
     const visible = new Set(window.visible);
-    this.artwork.sync(window.indices.map(index => {
+    this.artwork.sync([...window.visible, ...window.indices.filter(index => !visible.has(index))].map(index => {
       const game = this.state.games[index]!;
       return { id: game.id, url: game.thumbnail, node: this.nodes.get(`cover-${game.id}`) as GuiImage, visible: visible.has(index) };
     }), window.capacity, this.backdrop.retainedUrls, this.backdrop.requestedUrl);
@@ -502,7 +540,7 @@ export class DesktopGui {
     return [...output, line].join('\n');
   }
   snapshot() {
-    const visible = (node: GuiElement): boolean => node.visible && (node === this.root.root || !!node.parent && visible(node.parent));
+    const visible = (node: GuiElement): boolean => node.visible && (node === this.root.root || node === this.artworkRoot.root || !!node.parent && visible(node.parent));
     return { renderer: 'engine-gui', settingsOpen: this.settingsOpen, searchExpanded: this.searchExpanded, searchReveal: this.searchReveal, notifications: this.notifications.snapshot(), nodes: [...this.nodes.values(), ...this.notifications.elements].filter(visible).map(node => ({ id: node.id, type: node.constructor.name, text: node instanceof GuiLabel || node instanceof GuiButton ? node.text : '', rect: { ...node.rect }, ...(node.id.startsWith('glow-') || node.id.startsWith('nav-tooltip') || node === this.search ? { opacity: node.style.opacity ?? 1, backgroundColor: node.style.backgroundColor, borderColor: node.style.borderColor } : {}), ...(node instanceof GuiButton ? { button: osButtonSnapshot(node) } : {}), ...(node instanceof GuiSwitch ? { checked: node.checked } : {}) })),
       logo: { url: this.imageUrls.get(this.nodes.get('brand-logo') as GuiImage) ?? '', loaded: !!(this.nodes.get('brand-logo') as GuiImage).source },
       previewGame: this.previewId ?? '', backdrop: this.backdrop.snapshot(), artwork: this.artwork.snapshot(), columns: this.layout.columns, hoverCards: this.hoverCards().map(card => ({ ...card, ...cardHoverPose(card.amount) })), shelf: { ...this.shelf.rect, axis: this.shelf.axis, scrollX: this.shelf.scrollX, scrollY: this.shelf.scrollY, contentWidth: this.shelf.contentWidth, contentHeight: this.shelf.contentHeight, animating: this.shelf.animating }, hero: { ...this.layout.hero }, images: this.images.size + this.artwork.snapshot().sourceCount, notices: this.notices.map(notice => ({ ...notice })) };

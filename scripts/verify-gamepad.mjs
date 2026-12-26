@@ -76,7 +76,7 @@ async function run(name, fixture, query, exercise) {
   sourceInputs.push('games/manifest.json');
   sourceInputs.push('games/session/ReturnDialog.ts', 'games/session/returnDialogArt.ts', 'games/launcher/buttonStyle.ts');
   if (!gameId) sourceInputs.push('site/assets/haiyue-logo.png');
-  if (name.startsWith('lobby-artwork')) sourceInputs.push(...catalog.map(game=>'site/'+game.thumbnail));
+  if (name.startsWith('lobby-artwork') || name === 'lobby-cards') sourceInputs.push(...catalog.map(game=>'site/'+game.thumbnail));
   if (name === 'lobby-glass') sourceInputs.push('games/test/fixtures/launcher/glass-checker.svg');
   sourceInputs.push('games/gamepad/connections.ts', 'games/gamepad/connectionMonitor.ts', 'games/gamepad/ui/ConnectionNotifications.ts', 'games/gamepad/ui/connectionNoticeArt.ts');
   if (gameId === 'jigsaw-puzzle') sourceInputs.push('games/test/fixtures/jigsaw/portrait.svg', 'games/test/fixtures/jigsaw/broken.svg', 'games/test/fixtures/jigsaw/rim-colors.svg', 'games/save/SingleSlotGameSave.ts',
@@ -224,10 +224,11 @@ await run('icosahedron-pointer-host','site/index.html',{gamepadVerify:1,game:'ic
 async function clickDesktop(context, id) {
   if (id.startsWith('game-')) await context.until('!__gameOS.shelf.animating','carousel card stops moving before clicking');
   if (id.startsWith('game-')) for (let attempt=0;attempt<8;attempt++) {
-    const view=await context.evaluate(`({node:__gameOS.nodes.find(node=>node.id===${JSON.stringify(id)}),shelf:__gameOS.shelf})`);
-    assert.ok(view.node, 'native GUI control '+id);
-    const center=view.node.rect.x+view.node.rect.width/2;
-    if(center>view.shelf.x+12&&center<view.shelf.x+view.shelf.width-12)break;
+    const view=await context.evaluate(`(()=>{const state=__gameOS,id=${JSON.stringify(id)};return {node:state.nodes.find(node=>node.id===id),shelf:state.shelf,index:state.games.indexOf(id.slice(5)),count:state.games.length};})()`);
+    assert.ok(view.index>=0, 'catalog contains '+id);
+    // Virtualized cards only get a native hit target once scrolled into the window.
+    const center=view.node ? view.node.rect.x+view.node.rect.width/2 : view.shelf.x-view.shelf.scrollX+view.shelf.contentWidth*(view.index+.5)/view.count;
+    if(view.node&&center>view.shelf.x+12&&center<view.shelf.x+view.shelf.width-12)break;
     await context.cdp.call('Input.dispatchMouseEvent',{type:'mouseWheel',x:view.shelf.x+view.shelf.width/2,y:view.shelf.y+view.shelf.height/2,deltaX:center-(view.shelf.x+view.shelf.width/2),deltaY:0});
     await delay(300);await context.until('!__gameOS.shelf.animating','requested card scrolls into view');
   }
@@ -608,7 +609,9 @@ await run('lobby-cards','site/index.html',{verify:1},async(context)=>{
   const secondCard=initial.nodes.find(node=>node.id==='game-'+second).rect;
   check(initial.nodes.find(node=>node.id==='game-'+second).button.radius>16,'carousel cards use a larger corner radius');
   const brightness=(x,y)=>{const offset=(Math.floor(y)*restingPixels.width+Math.floor(x))*4;return (restingPixels.data[offset]+restingPixels.data[offset+1]+restingPixels.data[offset+2])/3;};
-  check(brightness(secondCard.x+28,secondCard.y+4)-brightness(secondCard.x+3,secondCard.y+3)>80,'real thumbnail pixels have transparent rounded corners rather than a square cover hiding the card radius');
+  // Use the pale paper cover for contrast independently of which game is second.
+  const paper=initial.nodes.find(node=>node.id==='game-ink-twin').rect;
+  check(brightness(paper.x+28,paper.y+4)-brightness(paper.x+3,paper.y+3)>80,'real thumbnail pixels have transparent rounded corners rather than a square cover hiding the card radius');
   await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:secondCard.x+secondCard.width/2,y:secondCard.y+secondCard.height/2,button:'none',buttons:0});
   await until(`__gameOS.previewGame==='${second}'&&__gameOS.backdrop.transitioning`,'hover immediately starts the wallpaper crossfade');
   await until(`__gameOS.nodes.some(node=>node.id==='title-${second}')`,'hover card caption');await delay(300);
@@ -636,22 +639,26 @@ await run('lobby-cards','site/index.html',{verify:1},async(context)=>{
   }
   writeFileSync(resolve(output,'lobby-badge-colors.json'),JSON.stringify(badgeColors,null,2));
   await cdp.call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
-  await until('__gameOS.hoverCards.length===0','flat card on the same hovered wallpaper');
+  // The same bright paper edge is identifiable at both ends even when the second cover is dark.
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:paper.x+paper.width/2,y:paper.y+paper.height/2,button:'none',buttons:0});
+  await until('__gameOS.previewGame==="ink-twin"&&__gameOS.hoverCards.length===0&&__gameOS.backdrop.current===__gameOS.backdrop.requested','flat paper card on the same hovered wallpaper');
   restingPixels=decodePng(await capture('lobby-cards-flat-preview'));
   await cdp.call('Emulation.setEmulatedMedia',{features:[]});
-  await until(`__gameOS.hoverCards.some(card=>card.id==='${second}'&&card.amount>.99)`,'hover pose with unchanged wallpaper');
-  hoveredPixels=decodePng(await capture('lobby-cards-hover'));
+  await until('__gameOS.hoverCards.some(card=>card.id==="ink-twin"&&card.amount>.99)','hover pose with unchanged wallpaper');
+  hoveredPixels=decodePng(await capture('lobby-cards-paper-hover'));
   const brightTop=(pixels,column)=>{
-    for(let row=Math.floor(secondCard.y)-12;row<secondCard.y+12;row++){
+    for(let row=Math.floor(paper.y)-12;row<paper.y+12;row++){
       const offset=(row*pixels.width+Math.round(column))*4;
       if(pixels.data[offset]>110&&pixels.data[offset+1]>150&&pixels.data[offset+2]>110)return row;
     }
     return null;
   };
-  const left=secondCard.x+24,right=secondCard.x+secondCard.width-24;
+  const left=paper.x+24,right=paper.x+paper.width-24;
   const tilt={restLeft:brightTop(restingPixels,left),restRight:brightTop(restingPixels,right),hoverLeft:brightTop(hoveredPixels,left),hoverRight:brightTop(hoveredPixels,right)};
   writeFileSync(resolve(output,'lobby-card-tilt.json'),JSON.stringify(tilt,null,2));
   check(Object.values(tilt).every(value=>value!==null)&&Math.abs(tilt.restLeft-tilt.restRight)<=1&&tilt.hoverLeft-tilt.hoverRight>=2&&tilt.hoverRight<tilt.restRight,'GPU pixels show the card enlarged and rotated rather than only reporting a hover pose');
+  await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:secondCard.x+secondCard.width/2,y:secondCard.y+secondCard.height/2,button:'none',buttons:0});
+  await until(`__gameOS.previewGame==='${second}'&&!__gameOS.backdrop.transitioning&&__gameOS.backdrop.current===__gameOS.backdrop.requested`,'return to second preview');
   await cdp.call('Input.dispatchMouseEvent',{type:'mouseMoved',x:secondCard.x+secondCard.width+8,y:secondCard.y+secondCard.height/2,button:'none',buttons:0});await delay(800);
   check(await evaluate(`__gameOS.previewGame==='${second}'&&__gameOS.backdrop.current===__gameOS.backdrop.requested&&!__gameOS.backdrop.transitioning`),'dwelling in the gap between cards preserves the preview instead of crossfading to the first game');
   const previewUrl=await evaluate('__gameOS.backdrop.current');
